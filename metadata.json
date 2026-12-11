@@ -1,0 +1,6 @@
+{
+  "name": "Mnemo — Active Recall & Spaced Repetition",
+  "description": "AMOLED dark-mode spaced repetition and active recall trainer with no-peeking typing checks, keyword comparison, and deep-link review triggers.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

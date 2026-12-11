@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RecallForge • Spaced Repetition & Active Recall</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            amoled: '#000000',
+            surface: '#0A0A0A',
+            surfaceHover: '#111111',
+            borderHairline: '#1F1F1F',
+            accentCyan: '#00E5FF',
+            accentEmerald: '#00E676',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* Pure AMOLED base & custom minimal scrollbar */
+    html, body {
+      background-color: #000000;
+      color: #F5F5F5;
+      font-family: 'Inter', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #000000;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1F1F1F;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #333333;
+    }
+    .glow-cyan {
+      box-shadow: 0 0 20px rgba(0, 229, 255, 0.14);
+    }
+    .glow-emerald {
+      box-shadow: 0 0 18px rgba(0, 230, 118, 0.16);
+    }
+  </style>
+</head>
+<body class="bg-amoled text-[#F5F5F5] min-h-screen flex flex-col selection:bg-accentCyan/20 selection:text-accentCyan">
+
+  <!-- Top Navigation Bar -->
+  <header class="sticky top-0 z-30 bg-amoled/90 backdrop-blur-md border-b border-borderHairline">
+    <div class="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-xl bg-surface border border-borderHairline flex items-center justify-center text-accentCyan font-mono font-bold text-sm glow-cyan">
+          ⚡
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="font-semibold tracking-tight text-base sm:text-lg text-white">RecallForge</h1>
+            <span id="simDateBadge" class="hidden text-[11px] font-mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
+              +0d
+            </span>
+          </div>
+          <p class="text-[11px] text-neutral-500 hidden sm:block">1 • 3 • 7 • 14 • 30 Scientific Recall Engine</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button id="openAddModalBtn" class="px-3.5 py-2 rounded-xl bg-accentCyan text-black font-semibold text-xs sm:text-sm hover:brightness-110 active:scale-[0.98] transition flex items-center gap-1.5 shadow-sm">
+          <span>＋</span>
+          <span>New Topic</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-5 space-y-6">
+
+    <!-- 1. Motivation & Telemetry Stats Strip -->
+    <section aria-label="Progress Metrics" class="grid grid-cols-3 gap-2.5 sm:gap-4">
+      <!-- Streak -->
+      <div class="bg-surface border border-borderHairline rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-neutral-400">
+          <span>Streak</span>
+          <span class="text-sm">🔥</span>
+        </div>
+        <div class="mt-2 flex items-baseline gap-1.5">
+          <span id="streakCount" class="text-2xl sm:text-3xl font-bold font-mono text-white">0</span>
+          <span class="text-xs text-neutral-500">days</span>
+        </div>
+        <p id="streakSubtext" class="text-[11px] text-neutral-500 mt-1 truncate">Keep the chain alive</p>
+      </div>
+
+      <!-- Due Today -->
+      <div class="bg-surface border border-borderHairline rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-neutral-400">
+          <span>Due Today</span>
+          <span class="text-sm">🎯</span>
+        </div>
+        <div class="mt-2 flex items-baseline gap-1.5">
+          <span id="dueCount" class="text-2xl sm:text-3xl font-bold font-mono text-accentCyan">0</span>
+          <span class="text-xs text-neutral-500">topics</span>
+        </div>
+        <p id="dueSubtext" class="text-[11px] text-neutral-500 mt-1 truncate">Ready for recall</p>
+      </div>
+
+      <!-- Mastery Score -->
+      <div class="bg-surface border border-borderHairline rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-neutral-400">
+          <span>Mastery</span>
+          <span class="text-sm">🧠</span>
+        </div>
+        <div class="mt-2 flex items-baseline gap-1">
+          <span id="masteryScore" class="text-2xl sm:text-3xl font-bold font-mono text-accentEmerald">0</span>
+          <span class="text-sm font-mono text-accentEmerald">%</span>
+        </div>
+        <p id="masterySubtext" class="text-[11px] text-neutral-500 mt-1 truncate">Long-term retention</p>
+      </div>
+    </section>
+
+    <!-- 2. GitHub-Style 90-Day Activity Heatmap -->
+    <section class="bg-surface border border-borderHairline rounded-2xl p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div class="flex items-center gap-2">
+          <h2 class="text-xs sm:text-sm font-semibold text-neutral-200">90-Day Recall Consistency</h2>
+          <span id="totalReviewsBadge" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-neutral-900 text-neutral-400 border border-borderHairline">
+            0 reviews
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5 text-[11px] text-neutral-500">
+          <span>Less</span>
+          <span class="w-2.5 h-2.5 rounded-[3px] bg-[#121212] border border-[#1F1F1F]"></span>
+          <span class="w-2.5 h-2.5 rounded-[3px] bg-emerald-950 border border-emerald-800/50"></span>
+          <span class="w-2.5 h-2.5 rounded-[3px] bg-emerald-700"></span>
+          <span class="w-2.5 h-2.5 rounded-[3px] bg-accentEmerald"></span>
+          <span class="w-2.5 h-2.5 rounded-[3px] bg-accentCyan"></span>
+          <span>More</span>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto pb-1">
+        <div id="heatmapGrid" class="grid grid-flow-col grid-rows-7 gap-1.5 w-max min-w-full sm:min-w-0"></div>
+      </div>
+      <div class="mt-2 flex items-center justify-between text-[11px] text-neutral-500 font-mono">
+        <span id="heatmapStartLabel">90 days ago</span>
+        <span id="heatmapHoverInfo" class="text-neutral-400">Tap or hover any square</span>
+        <span id="heatmapEndLabel">Today</span>
+      </div>
+    </section>
+
+    <!-- 3. Active Recall Study Arena -->
+    <section id="studyArenaSection" class="bg-surface border border-borderHairline rounded-2xl overflow-hidden">
+      <!-- Arena Header -->
+      <div class="px-4 sm:px-6 py-3.5 border-b border-borderHairline flex flex-wrap items-center justify-between gap-2 bg-[#070707]">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-accentCyan animate-pulse"></span>
+          <h2 class="text-xs sm:text-sm font-semibold uppercase tracking-wider text-neutral-300">Active Recall Session</h2>
+        </div>
+        <div id="sessionQueuePill" class="text-xs font-mono text-neutral-400">
+          Queue: 0 due
+        </div>
+      </div>
+
+      <!-- Arena Body (Dynamic Content) -->
+      <div id="studyArenaBody" class="p-4 sm:p-6">
+        <!-- Populated via JS -->
+      </div>
+    </section>
+
+    <!-- 4. Topic Library & Spaced Repetition Pipeline -->
+    <section class="space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-white">Topic Pipeline</h2>
+          <p class="text-xs text-neutral-500">Track every topic from Day 0 encoding to Day 30+ mastery</p>
+        </div>
+
+        <!-- Filter Tabs -->
+        <div class="flex items-center gap-1.5 bg-surface p-1 rounded-xl border border-borderHairline self-start sm:self-auto overflow-x-auto max-w-full">
+          <button data-filter="all" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-medium bg-neutral-800 text-white transition">All</button>
+          <button data-filter="due" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-400 hover:text-white transition">Due Today</button>
+          <button data-filter="learning" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-400 hover:text-white transition">Learning</button>
+          <button data-filter="mastered" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-400 hover:text-white transition">Mastered</button>
+        </div>
+      </div>
+
+      <!-- Search / Category Quick Filter -->
+      <div class="flex items-center gap-2">
+        <div class="relative flex-1">
+          <input id="searchInput" type="text" placeholder="Filter by title or category (e.g., Deep Learning, SQL)..."
+            class="w-full bg-surface border border-borderHairline rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-accentCyan/60 transition" />
+        </div>
+      </div>
+
+      <!-- Topics List -->
+      <div id="topicsList" class="grid grid-cols-1 gap-3">
+        <!-- Populated via JS -->
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Minimal Utility Footer & Simulation Controls -->
+  <footer class="border-t border-borderHairline bg-amoled mt-10">
+    <div class="max-w-4xl mx-auto px-4 py-5 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-500">
+      <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+        <button id="simulateNextDayBtn" class="px-3 py-1.5 rounded-xl bg-surface border border-borderHairline text-amber-400 hover:bg-surfaceHover transition font-mono text-[11px] flex items-center gap-1.5" title="Advance clock by 1 day to test spaced repetition intervals">
+          <span>⏩</span>
+          <span>Simulate +1 Day</span>
+        </button>
+        <button id="resetSimDayBtn" class="hidden px-2.5 py-1.5 rounded-xl bg-surface border border-borderHairline text-neutral-400 hover:text-white transition font-mono text-[11px]">
+          Reset Clock
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-center gap-3">
+        <button id="exportJsonBtn" class="hover:text-neutral-200 transition">Export JSON</button>
+        <span>•</span>
+        <label class="hover:text-neutral-200 transition cursor-pointer">
+          <span>Import JSON</span>
+          <input id="importJsonInput" type="file" accept=".json" class="hidden" />
+        </label>
+        <span>•</span>
+        <button id="clearSampleBtn" class="text-rose-400/80 hover:text-rose-400 transition">Clear Sample Data</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Add / Edit Topic Modal -->
+  <div id="topicModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+    <div class="bg-surface border border-borderHairline rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl animate-fadeIn">
+      <div class="px-5 py-4 border-b border-borderHairline flex items-center justify-between">
+        <h3 id="modalTitle" class="font-semibold text-base text-white">Add New Topic</h3>
+        <button id="closeModalBtn" class="w-8 h-8 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-900 flex items-center justify-center transition">✕</button>
+      </div>
+
+      <form id="topicForm" class="p-5 space-y-4">
+        <input type="hidden" id="editTopicId" />
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label class="block text-xs font-medium text-neutral-400 mb-1.5">Topic Title *</label>
+            <input id="inputTitle" type="text" required placeholder="e.g., Backpropagation"
+              class="w-full bg-amoled border border-borderHairline rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-accentCyan transition" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-neutral-400 mb-1.5">Category</label>
+            <input id="inputCategory" type="text" placeholder="e.g., Deep Learning"
+              class="w-full bg-amoled border border-borderHairline rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-accentCyan transition" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-medium text-neutral-400 mb-1.5">Core Definition *</label>
+          <textarea id="inputDefinition" rows="2" required placeholder="Clear, crisp 1-2 sentence explanation..."
+            class="w-full bg-amoled border border-borderHairline rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-accentCyan transition"></textarea>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label class="text-xs font-medium text-neutral-400">Key Points (One per line) *</label>
+            <span class="text-[11px] text-neutral-500">Keep 3–5 punchy bullets</span>
+          </div>
+          <textarea id="inputKeyPoints" rows="4" required placeholder="Learns patterns automatically from large amounts of data.&#10;Processes complex data such as images, audio and text.&#10;Requires high computing power and large datasets."
+            class="w-full bg-amoled border border-borderHairline rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-accentCyan transition font-sans"></textarea>
+        </div>
+
+        <div class="pt-2 flex items-center justify-end gap-2.5">
+          <button type="button" id="cancelModalBtn" class="px-4 py-2.5 rounded-xl border border-borderHairline text-xs sm:text-sm text-neutral-300 hover:bg-neutral-900 transition">
+            Cancel
+          </button>
+          <button type="submit" class="px-5 py-2.5 rounded-xl bg-accentCyan text-black font-semibold text-xs sm:text-sm hover:brightness-110 transition">
+            Save Topic
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Custom Toast Notification Banner (No alert() used anywhere) -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script>
+    /**
+     * RecallForge Core Engine
+     * Scientific Spaced Repetition Stages:
+     * Stage 0: New (Day 0 - Due immediately)
+     * Stage 1: Day 1 Recall (+1 day)
+     * Stage 2: Day 3 Recall (+2 days from Stage 1 -> Day 3)
+     * Stage 3: Day 7 Recall (+4 days from Stage 2 -> Day 7)
+     * Stage 4: Day 14 Recall (+7 days from Stage 3 -> Day 14)
+     * Stage 5: Day 30 Recall (+16 days from Stage 4 -> Day 30)
+     * Stage 6: Mastered (+30 days maintenance cycle)
+     */
+
+    const STORAGE_KEY = 'recallforge_data_v1';
+
+    const STAGES = [
+      { id: 0, label: 'New • Day 0', intervalDays: 0, badgeClass: 'bg-cyan-500/15 text-accentCyan border-cyan-500/30' },
+      { id: 1, label: 'Stage 1 • Day 1', intervalDays: 1, badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30' },
+      { id: 2, label: 'Stage 2 • Day 3', intervalDays: 2, badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30' },
+      { id: 3, label: 'Stage 3 • Day 7', intervalDays: 4, badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+      { id: 4, label: 'Stage 4 • Day 14', intervalDays: 7, badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+      { id: 5, label: 'Stage 5 • Day 30', intervalDays: 16, badgeClass: 'bg-emerald-500/15 text-accentEmerald border-emerald-500/30' },
+      { id: 6, label: 'Mastered • 30d+', intervalDays: 30, badgeClass: 'bg-emerald-500/20 text-accentEmerald border-emerald-500/40' }
+    ];
+
+    // Application State
+    let state = {
+      topics: [],
+      activityLog: {}, // { 'YYYY-MM-DD': count }
+      dayOffset: 0,    // For testing/simulating future days
+      filter: 'all',
+      searchQuery: '',
+      activeTopicId: null,
+      isRevealed: false,
+      scratchpadText: '',
+      practiceOverrideId: null // Allows manual practice of a non-due card
+    };
+
+    // --- Date Utilities (Local YYYY-MM-DD) ---
+    function getVirtualTodayDate() {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() + state.dayOffset);
+      return d;
+    }
+
+    function formatDateStr(dateObj) {
+      const y = dateObj.getFullYear();
+      const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+      const d = String(dateObj.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function addDaysToDateStr(baseDateStr, daysToAdd) {
+      const [y, m, d] = baseDateStr.split('-').map(Number);
+      const date = new Date(y, m - 1, d);
+      date.setDate(date.getDate() + daysToAdd);
+      return formatDateStr(date);
+    }
+
+    function diffDays(fromDateStr, toDateStr) {
+      const [y1, m1, d1] = fromDateStr.split('-').map(Number);
+      const [y2, m2, d2] = toDateStr.split('-').map(Number);
+      const a = new Date(y1, m1 - 1, d1);
+      const b = new Date(y2, m2 - 1, d2);
+      return Math.round((b - a) / (1000 * 60 * 60 * 24));
+    }
+
+    function getTodayStr() {
+      return formatDateStr(getVirtualTodayDate());
+    }
+
+    // --- Toast Helper ---
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      const borderColor = type === 'success' ? 'border-accentEmerald/40 text-accentEmerald' :
+                          type === 'warn' ? 'border-amber-400/40 text-amber-300' :
+                          'border-accentCyan/40 text-accentCyan';
+      toast.className = `pointer-events-auto bg-surface border ${borderColor} px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg transition-all duration-300 transform translate-y-2 opacity-0`;
+      toast.textContent = message;
+      container.appendChild(toast);
+
+      requestAnimationFrame(() => {
+        toast.classList.remove('translate-y-2', 'opacity-0');
+      });
+
+      setTimeout(() => {
+        toast.classList.add('translate-y-2', 'opacity-0');
+        setTimeout(() => toast.remove(), 300);
+      }, 2600);
+    }
+
+    // --- Seed Initial Sample Data ---
+    function createSampleData() {
+      const today = getTodayStr();
+      const yesterday = addDaysToDateStr(today, -1);
+      const twoDaysAgo = addDaysToDateStr(today, -2);
+      const fourDaysAgo = addDaysToDateStr(today, -4);
+
+      const sampleTopics = [
+        {
+          id: 'sample-dl-1',
+          isSample: true,
+          title: 'Deep Learning',
+          category: 'AI & ML',
+          definition: 'Deep Learning is a branch of Machine Learning that uses multi-layered artificial neural networks to learn from data and make predictions.',
+          keyPoints: [
+            'Learns patterns automatically from large amounts of data.',
+            'Processes complex data such as images, audio and text.',
+            'Requires high computing power and large datasets.',
+            'Used in face recognition, speech recognition and self-driving cars.'
+          ],
+          stage: 0,
+          nextReviewDate: today,
+          lastReviewedDate: null,
+          easeFactor: 2.5,
+          reviewHistory: []
+        },
+        {
+          id: 'sample-lstm-2',
+          isSample: true,
+          title: 'LSTM Network Gates',
+          category: 'Deep Learning',
+          definition: 'Long Short-Term Memory (LSTM) networks solve the vanishing gradient problem in RNNs by using gated cell states to regulate long-term information flow.',
+          keyPoints: [
+            'Forget Gate decides what past information to discard from the cell state.',
+            'Input Gate controls which new candidate values get stored in memory.',
+            'Output Gate filters the updated cell state to produce the hidden state.'
+          ],
+          stage: 2,
+          nextReviewDate: addDaysToDateStr(today, 2),
+          lastReviewedDate: today,
+          easeFactor: 2.6,
+          reviewHistory: [
+            { date: twoDaysAgo, rating: 'good' },
+            { date: yesterday, rating: 'good' }
+          ]
+        },
+        {
+          id: 'sample-sql-3',
+          isSample: true,
+          title: 'SQL Window Functions',
+          category: 'Data Engineering',
+          definition: 'Window functions perform calculations across a set of table rows related to the current row without collapsing rows into a single output group.',
+          keyPoints: [
+            'Defined using the OVER() clause with optional PARTITION BY and ORDER BY.',
+            'Preserves individual row granularity unlike standard GROUP BY aggregations.',
+            'Common functions include ROW_NUMBER(), RANK(), LAG(), and LEAD().'
+          ],
+          stage: 4,
+          nextReviewDate: addDaysToDateStr(today, 5),
+          lastReviewedDate: twoDaysAgo,
+          easeFactor: 2.7,
+          reviewHistory: [
+            { date: fourDaysAgo, rating: 'good' },
+            { date: twoDaysAgo, rating: 'easy' }
+          ]
+        }
+      ];
+
+      // Subtle starter activity log so heatmap feels alive immediately
+      const sampleActivity = {};
+      sampleActivity[fourDaysAgo] = 2;
+      sampleActivity[addDaysToDateStr(today, -3)] = 1;
+      sampleActivity[twoDaysAgo] = 3;
+      sampleActivity[yesterday] = 2;
+
+      return { topics: sampleTopics, activityLog: sampleActivity };
+    }
+
+    // --- Persistence ---
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          state.topics = Array.isArray(parsed.topics) ? parsed.topics : [];
+          state.activityLog = parsed.activityLog || {};
+          state.dayOffset = Number(parsed.dayOffset) || 0;
+        } else {
+          const seeded = createSampleData();
+          state.topics = seeded.topics;
+          state.activityLog = seeded.activityLog;
+          saveState();
+        }
+      } catch (err) {
+        console.error('Failed to load state:', err);
+        const seeded = createSampleData();
+        state.topics = seeded.topics;
+        state.activityLog = seeded.activityLog;
+      }
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          topics: state.topics,
+          activityLog: state.activityLog,
+          dayOffset: state.dayOffset
+        }));
+      } catch (err) {
+        console.error('Failed to save state:', err);
+      }
+    }
+
+    // --- Core Spaced Repetition Logic ---
+    function getDueTopics() {
+      const today = getTodayStr();
+      return state.topics
+        .filter(t => t.nextReviewDate <= today)
+        .sort((a, b) => {
+          // Prioritize overdue first, then lower stage
+          if (a.nextReviewDate !== b.nextReviewDate) {
+            return a.nextReviewDate.localeCompare(b.nextReviewDate);
+          }
+          return a.stage - b.stage;
+        });
+    }
+
+    function gradeTopic(topicId, rating) {
+      const topic = state.topics.find(t => t.id === topicId);
+      if (!topic) return;
+
+      const today = getTodayStr();
+      let nextStage = topic.stage;
+      let intervalDays = 1;
+
+      if (rating === 'again') {
+        // Forgot -> Reset back to Day 1 cycle (tomorrow)
+        nextStage = 1;
+        intervalDays = 1;
+        topic.easeFactor = Math.max(1.3, +(topic.easeFactor - 0.2).toFixed(2));
+      } else if (rating === 'hard') {
+        // Hard -> Hold current stage or advance minimally, short interval
+        nextStage = Math.max(1, topic.stage);
+        intervalDays = nextStage <= 1 ? 1 : Math.max(1, Math.round(STAGES[nextStage].intervalDays * 0.7));
+        topic.easeFactor = Math.max(1.3, +(topic.easeFactor - 0.1).toFixed(2));
+      } else if (rating === 'good') {
+        // Good -> Standard 1 -> 3 -> 7 -> 14 -> 30 -> Mastered progression
+        nextStage = Math.min(6, topic.stage + 1);
+        intervalDays = STAGES[nextStage].intervalDays;
+      } else if (rating === 'easy') {
+        // Easy -> Skip ahead 1 extra stage
+        nextStage = Math.min(6, topic.stage + 2);
+        intervalDays = STAGES[nextStage].intervalDays;
+        topic.easeFactor = +(topic.easeFactor + 0.1).toFixed(2);
+      }
+
+      topic.stage = nextStage;
+      topic.lastReviewedDate = today;
+      topic.nextReviewDate = addDaysToDateStr(today, intervalDays);
+      topic.reviewHistory = topic.reviewHistory || [];
+      topic.reviewHistory.push({ date: today, rating, stageAfter: nextStage });
+
+      // Increment daily activity log
+      state.activityLog[today] = (state.activityLog[today] || 0) + 1;
+
+      // Reset active study session state
+      state.isRevealed = false;
+      state.scratchpadText = '';
+      if (state.practiceOverrideId === topicId) {
+        state.practiceOverrideId = null;
+      }
+
+      saveState();
+      renderAll();
+
+      const stageName = STAGES[nextStage].label;
+      showToast(`Scheduled "${topic.title}" → ${stageName} (in ${intervalDays}d)`, 'success');
+    }
+
+    // --- Metrics Calculation ---
+    function calculateStreak() {
+      const today = getTodayStr();
+      let streak = 0;
+      let cursor = today;
+
+      // If nothing reviewed today yet, check if streak is alive from yesterday
+      if (!state.activityLog[cursor] || state.activityLog[cursor] === 0) {
+        cursor = addDaysToDateStr(today, -1);
+      }
+
+      while (state.activityLog[cursor] && state.activityLog[cursor] > 0) {
+        streak++;
+        cursor = addDaysToDateStr(cursor, -1);
+      }
+      return streak;
+    }
+
+    function calculateMastery() {
+      if (state.topics.length === 0) return 0;
+      const maxPoints = state.topics.length * 6;
+      const currentPoints = state.topics.reduce((acc, t) => acc + Math.min(6, t.stage), 0);
+      return Math.round((currentPoints / maxPoints) * 100);
+    }
+
+    // --- Rendering Functions ---
+    function renderStats() {
+      const streak = calculateStreak();
+      const dueTopics = getDueTopics();
+      const mastery = calculateMastery();
+
+      document.getElementById('streakCount').textContent = streak;
+      document.getElementById('streakSubtext').textContent =
+        streak > 0 ? 'Active recall chain' : 'Complete 1 review today';
+
+      document.getElementById('dueCount').textContent = dueTopics.length;
+      document.getElementById('dueSubtext').textContent =
+        dueTopics.length === 0 ? 'All caught up!' : `${dueTopics.length} waiting for recall`;
+
+      document.getElementById('masteryScore').textContent = mastery;
+      document.getElementById('masterySubtext').textContent =
+        `${state.topics.length} total topic${state.topics.length === 1 ? '' : 's'}`;
+
+      // Simulated date indicator
+      const simBadge = document.getElementById('simDateBadge');
+      const resetSimBtn = document.getElementById('resetSimDayBtn');
+      if (state.dayOffset > 0) {
+        simBadge.textContent = `+${state.dayOffset}d (${getTodayStr()})`;
+        simBadge.classList.remove('hidden');
+        resetSimBtn.classList.remove('hidden');
+      } else {
+        simBadge.classList.add('hidden');
+        resetSimBtn.classList.add('hidden');
+      }
+    }
+
+    function renderHeatmap() {
+      const grid = document.getElementById('heatmapGrid');
+      grid.innerHTML = '';
+
+      const today = getVirtualTodayDate();
+      const daysToShow = 91; // 13 full weeks x 7 rows
+      let totalReviews = 0;
+
+      Object.values(state.activityLog).forEach(v => totalReviews += v);
+      document.getElementById('totalReviewsBadge').textContent = `${totalReviews} review${totalReviews === 1 ? '' : 's'}`;
+
+      const startDate = new Date(today);
+      startDate.setDate(today.getDate() - (daysToShow - 1));
+      document.getElementById('heatmapStartLabel').textContent = formatDateStr(startDate);
+      document.getElementById('heatmapEndLabel').textContent = formatDateStr(today);
+
+      for (let i = 0; i < daysToShow; i++) {
+        const cellDate = new Date(startDate);
+        cellDate.setDate(startDate.getDate() + i);
+        const dateStr = formatDateStr(cellDate);
+        const count = state.activityLog[dateStr] || 0;
+
+        let colorClass = 'bg-[#121212] border-[#1F1F1F]';
+        if (count === 1) colorClass = 'bg-emerald-950 border-emerald-800/60';
+        else if (count === 2) colorClass = 'bg-emerald-700 border-emerald-600/50';
+        else if (count === 3 || count === 4) colorClass = 'bg-accentEmerald border-accentEmerald/60';
+        else if (count >= 5) colorClass = 'bg-accentCyan border-accentCyan/70';
+
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = `w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-[3px] border ${colorClass} transition-transform hover:scale-125 focus:outline-none`;
+        cell.title = `${dateStr}: ${count} recall${count === 1 ? '' : 's'}`;
+        cell.addEventListener('mouseenter', () => {
+          document.getElementById('heatmapHoverInfo').textContent = `${dateStr} • ${count} recall${count === 1 ? '' : 's'}`;
+        });
+        cell.addEventListener('click', () => {
+          document.getElementById('heatmapHoverInfo').textContent = `${dateStr} • ${count} recall${count === 1 ? '' : 's'}`;
+        });
+
+        grid.appendChild(cell);
+      }
+    }
+
+    function renderStudyArena() {
+      const arenaBody = document.getElementById('studyArenaBody');
+      const queuePill = document.getElementById('sessionQueuePill');
+      const dueTopics = getDueTopics();
+
+      // Determine current card: manual practice override OR first due card
+      let currentTopic = null;
+      let isPracticeMode = false;
+
+      if (state.practiceOverrideId) {
+        currentTopic = state.topics.find(t => t.id === state.practiceOverrideId) || null;
+        isPracticeMode = Boolean(currentTopic);
+      }
+      if (!currentTopic && dueTopics.length > 0) {
+        currentTopic = dueTopics[0];
+      }
+
+      queuePill.textContent = isPracticeMode
+        ? 'Extra Practice Mode'
+        : `Queue: ${dueTopics.length} due`;
+
+      // Empty / All Caught Up State
+      if (!currentTopic) {
+        arenaBody.innerHTML = `
+          <div class="py-8 text-center max-w-md mx-auto space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-accentEmerald flex items-center justify-center mx-auto text-xl glow-emerald">
+              ✓
+            </div>
+            <h3 class="text-base sm:text-lg font-semibold text-white">Zero Due Topics Today</h3>
+            <p class="text-xs sm:text-sm text-neutral-400 leading-relaxed">
+              Your memory queue is clear. Add 1–2 new topics to encode today, or click <span class="text-amber-400 font-mono">Simulate +1 Day</span> below to preview tomorrow's recall queue.
+            </p>
+            <div class="pt-2">
+              <button onclick="openAddModal()" class="px-4 py-2 rounded-xl bg-neutral-900 border border-borderHairline text-xs font-medium text-accentCyan hover:bg-neutral-800 transition">
+                ＋ Encode a New Topic
+              </button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      const stageMeta = STAGES[currentTopic.stage] || STAGES[0];
+
+      // Step 1: Prompt & Scratchpad View (Before Reveal)
+      if (!state.isRevealed) {
+        arenaBody.innerHTML = `
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-neutral-900 text-neutral-300 border border-borderHairline">
+                  ${escapeHtml(currentTopic.category || 'General')}
+                </span>
+                <span class="text-[11px] font-mono px-2.5 py-1 rounded-lg border ${stageMeta.badgeClass}">
+                  ${stageMeta.label}
+                </span>
+                ${isPracticeMode ? '<span class="text-[11px] font-mono px-2 py-1 rounded-lg bg-cyan-500/10 text-accentCyan border border-cyan-500/20">Bonus Practice</span>' : ''}
+              </div>
+              ${isPracticeMode ? `<button onclick="exitPracticeMode()" class="text-xs text-neutral-500 hover:text-white">Exit Practice</button>` : ''}
+            </div>
+
+            <div>
+              <p class="text-xs text-neutral-500 mb-1">Recall Definition & Key Points from memory:</p>
+              <h3 class="text-xl sm:text-2xl font-bold text-white tracking-tight">${escapeHtml(currentTopic.title)}</h3>
+            </div>
+
+            <!-- Active Recall Scratchpad -->
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between">
+                <label for="recallScratchpad" class="text-xs font-medium text-neutral-400 flex items-center gap-1.5">
+                  <span>✍️</span>
+                  <span>Active Recall Scratchpad (Optional — write/type before flipping)</span>
+                </label>
+                <span class="text-[11px] text-neutral-600 font-mono">No peeking</span>
+              </div>
+              <textarea id="recallScratchpad" rows="4"
+                placeholder="Write the definition and bullet points from memory here, or recall on rough paper..."
+                class="w-full bg-amoled border border-borderHairline rounded-xl p-3.5 text-sm text-neutral-200 placeholder-neutral-700 focus:outline-none focus:border-accentCyan/70 transition">${escapeHtml(state.scratchpadText)}</textarea>
+            </div>
+
+            <div class="pt-1 flex items-center justify-end">
+              <button id="revealAnswerBtn" class="w-full sm:w-auto px-6 py-3 rounded-xl bg-accentCyan text-black font-semibold text-sm hover:brightness-110 active:scale-[0.99] transition glow-cyan">
+                Reveal Answer & Compare
+              </button>
+            </div>
+          </div>
+        `;
+
+        const scratchpadEl = document.getElementById('recallScratchpad');
+        scratchpadEl.addEventListener('input', (e) => {
+          state.scratchpadText = e.target.value;
+        });
+
+        document.getElementById('revealAnswerBtn').addEventListener('click', () => {
+          state.isRevealed = true;
+          renderStudyArena();
+        });
+        return;
+      }
+
+      // Step 2: Side-by-Side Comparison & Scientific Grading
+      const nextGoodStage = Math.min(6, currentTopic.stage + 1);
+      const nextGoodDays = STAGES[nextGoodStage].intervalDays;
+      const nextEasyStage = Math.min(6, currentTopic.stage + 2);
+      const nextEasyDays = STAGES[nextEasyStage].intervalDays;
+      const hardStage = Math.max(1, currentTopic.stage);
+      const hardDays = hardStage <= 1 ? 1 : Math.max(1, Math.round(STAGES[hardStage].intervalDays * 0.7));
+
+      const pointsHtml = currentTopic.keyPoints
+        .map(pt => `<li class="flex items-start gap-2.5 text-sm text-neutral-200 leading-relaxed">
+                      <span class="text-accentEmerald mt-1 text-xs">▸</span>
+                      <span>${escapeHtml(pt)}</span>
+                    </li>`)
+        .join('');
+
+      const userAttemptHtml = state.scratchpadText.trim()
+        ? `<div class="bg-amoled border border-borderHairline rounded-xl p-3.5 space-y-1.5">
+             <div class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">Your Recall Attempt</div>
+             <p class="text-xs sm:text-sm text-neutral-300 whitespace-pre-line leading-relaxed">${escapeHtml(state.scratchpadText.trim())}</p>
+           </div>`
+        : '';
+
+      arenaBody.innerHTML = `
+        <div class="space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-neutral-900 text-neutral-300 border border-borderHairline">
+                ${escapeHtml(currentTopic.category || 'General')}
+              </span>
+              <span class="text-[11px] font-mono px-2.5 py-1 rounded-lg border ${stageMeta.badgeClass}">
+                ${stageMeta.label}
+              </span>
+            </div>
+            <button id="hideAnswerBtn" class="text-xs text-neutral-500 hover:text-neutral-300 transition">Hide Answer</button>
+          </div>
+
+          <h3 class="text-xl sm:text-2xl font-bold text-white">${escapeHtml(currentTopic.title)}</h3>
+
+          <div class="grid grid-cols-1 ${state.scratchpadText.trim() ? 'md:grid-cols-2' : ''} gap-3.5">
+            ${userAttemptHtml}
+
+            <!-- Ground Truth Reference Card -->
+            <div class="bg-[#060606] border border-emerald-500/25 rounded-xl p-4 space-y-3">
+              <div class="text-[11px] font-mono uppercase tracking-wider text-accentEmerald">Target Knowledge</div>
+              <div>
+                <div class="text-[11px] text-neutral-500 uppercase tracking-wide mb-1">Definition</div>
+                <p class="text-sm text-white leading-relaxed font-medium">${escapeHtml(currentTopic.definition)}</p>
+              </div>
+              <div>
+                <div class="text-[11px] text-neutral-500 uppercase tracking-wide mb-1.5">Key Points</div>
+                <ul class="space-y-1.5">
+                  ${pointsHtml}
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Spaced Repetition Rating Controls -->
+          <div class="pt-2 border-t border-borderHairline space-y-2.5">
+            <div class="flex items-center justify-between text-xs text-neutral-400">
+              <span>How accurately did you recall this?</span>
+              <span class="font-mono text-[11px] text-neutral-500">Auto-schedules next review</span>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <button onclick="gradeTopic('${currentTopic.id}', 'again')"
+                class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-left transition group">
+                <div class="text-xs sm:text-sm font-semibold text-rose-400">Again</div>
+                <div class="text-[11px] font-mono text-rose-300/70 mt-0.5">Reset • 1d</div>
+              </button>
+
+              <button onclick="gradeTopic('${currentTopic.id}', 'hard')"
+                class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 text-left transition">
+                <div class="text-xs sm:text-sm font-semibold text-amber-300">Hard</div>
+                <div class="text-[11px] font-mono text-amber-200/70 mt-0.5">Hold • ${hardDays}d</div>
+              </button>
+
+              <button onclick="gradeTopic('${currentTopic.id}', 'good')"
+                class="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/25 text-left transition">
+                <div class="text-xs sm:text-sm font-semibold text-accentEmerald">Good</div>
+                <div class="text-[11px] font-mono text-emerald-200/80 mt-0.5">Advance • ${nextGoodDays}d</div>
+              </button>
+
+              <button onclick="gradeTopic('${currentTopic.id}', 'easy')"
+                class="p-3 rounded-xl bg-cyan-500/15 border border-cyan-500/40 hover:bg-cyan-500/25 text-left transition">
+                <div class="text-xs sm:text-sm font-semibold text-accentCyan">Easy</div>
+                <div class="text-[11px] font-mono text-cyan-200/80 mt-0.5">Boost • ${nextEasyDays}d</div>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('hideAnswerBtn').addEventListener('click', () => {
+        state.isRevealed = false;
+        renderStudyArena();
+      });
+    }
+
+    function renderTopicsList() {
+      const listEl = document.getElementById('topicsList');
+      const today = getTodayStr();
+      const query = state.searchQuery.trim().toLowerCase();
+
+      const filtered = state.topics.filter(t => {
+        const isDue = t.nextReviewDate <= today;
+        const isMastered = t.stage >= 6;
+
+        if (state.filter === 'due' && !isDue) return false;
+        if (state.filter === 'learning' && isMastered) return false;
+        if (state.filter === 'mastered' && !isMastered) return false;
+
+        if (query) {
+          const matchTitle = t.title.toLowerCase().includes(query);
+          const matchCat = (t.category || '').toLowerCase().includes(query);
+          if (!matchTitle && !matchCat) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `
+          <div class="bg-surface border border-borderHairline rounded-2xl p-8 text-center text-xs sm:text-sm text-neutral-500">
+            No topics match this filter. Click <span class="text-accentCyan font-medium">＋ New Topic</span> to add one.
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(topic => {
+        const stageMeta = STAGES[topic.stage] || STAGES[0];
+        const daysUntil = diffDays(today, topic.nextReviewDate);
+
+        let dueBadge = '';
+        if (daysUntil < 0) {
+          dueBadge = `<span class="text-[11px] font-mono text-rose-400">Overdue ${Math.abs(daysUntil)}d</span>`;
+        } else if (daysUntil === 0) {
+          dueBadge = `<span class="text-[11px] font-mono text-accentCyan font-semibold">Due today</span>`;
+        } else if (daysUntil === 1) {
+          dueBadge = `<span class="text-[11px] font-mono text-neutral-400">Tomorrow</span>`;
+        } else {
+          dueBadge = `<span class="text-[11px] font-mono text-neutral-400">In ${daysUntil} days</span>`;
+        }
+
+        // 6-segment mastery progress bar (Day 1, Day 3, Day 7, Day 14, Day 30, Mastered)
+        const segments = [1, 2, 3, 4, 5, 6].map(step => {
+          const active = topic.stage >= step;
+          const color = topic.stage >= 6 ? 'bg-accentEmerald' : (active ? 'bg-accentCyan' : 'bg-[#1A1A1A]');
+          return `<span class="h-1.5 flex-1 rounded-full ${color}"></span>`;
+        }).join('');
+
+        return `
+          <article class="bg-surface hover:bg-surfaceHover border border-borderHairline rounded-2xl p-4 transition flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="space-y-2 flex-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="font-semibold text-sm sm:text-base text-white truncate">${escapeHtml(topic.title)}</h3>
+                <span class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-neutral-900 text-neutral-400 border border-borderHairline">
+                  ${escapeHtml(topic.category || 'General')}
+                </span>
+                <span class="text-[11px] font-mono px-2 py-0.5 rounded-md border ${stageMeta.badgeClass}">
+                  ${stageMeta.label}
+                </span>
+              </div>
+
+              <p class="text-xs text-neutral-400 line-clamp-1">${escapeHtml(topic.definition)}</p>
+
+              <!-- 6-Stage Progress Bar -->
+              <div class="flex items-center gap-3 pt-0.5">
+                <div class="flex items-center gap-1 w-32 sm:w-40" title="Stage ${topic.stage} of 6">
+                  ${segments}
+                </div>
+                ${dueBadge}
+              </div>
+            </div>
+
+            <!-- Action Controls -->
+            <div class="flex items-center gap-2 self-end sm:self-center shrink-0">
+              <button onclick="startPracticeTopic('${topic.id}')"
+                class="px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-borderHairline text-xs font-medium text-neutral-200 transition"
+                title="Practice active recall now">
+                Recall
+              </button>
+              <button onclick="openEditModal('${topic.id}')"
+                class="px-2.5 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-borderHairline text-xs text-neutral-400 hover:text-white transition"
+                title="Edit topic">
+                Edit
+              </button>
+              <button onclick="deleteTopic('${topic.id}')"
+                class="px-2.5 py-1.5 rounded-xl bg-neutral-900 hover:bg-rose-950/50 border border-borderHairline text-xs text-neutral-500 hover:text-rose-400 transition"
+                title="Delete topic">
+                ✕
+              </button>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function renderAll() {
+      renderStats();
+      renderHeatmap();
+      renderStudyArena();
+      renderTopicsList();
+    }
+
+    // --- Interactive Actions ---
+    function startPracticeTopic(topicId) {
+      state.practiceOverrideId = topicId;
+      state.isRevealed = false;
+      state.scratchpadText = '';
+      renderStudyArena();
+      document.getElementById('studyArenaSection').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function exitPracticeMode() {
+      state.practiceOverrideId = null;
+      state.isRevealed = false;
+      state.scratchpadText = '';
+      renderStudyArena();
+    }
+
+    function deleteTopic(topicId) {
+      state.topics = state.topics.filter(t => t.id !== topicId);
+      if (state.practiceOverrideId === topicId) {
+        state.practiceOverrideId = null;
+      }
+      saveState();
+      renderAll();
+      showToast('Topic deleted', 'warn');
+    }
+
+    // --- Modal Handling ---
+    const modal = document.getElementById('topicModal');
+    const topicForm = document.getElementById('topicForm');
+
+    function openAddModal() {
+      document.getElementById('modalTitle').textContent = 'Encode New Topic';
+      document.getElementById('editTopicId').value = '';
+      document.getElementById('inputTitle').value = '';
+      document.getElementById('inputCategory').value = '';
+      document.getElementById('inputDefinition').value = '';
+      document.getElementById('inputKeyPoints').value = '';
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      document.getElementById('inputTitle').focus();
+    }
+
+    function openEditModal(topicId) {
+      const topic = state.topics.find(t => t.id === topicId);
+      if (!topic) return;
+      document.getElementById('modalTitle').textContent = 'Edit Topic';
+      document.getElementById('editTopicId').value = topic.id;
+      document.getElementById('inputTitle').value = topic.title;
+      document.getElementById('inputCategory').value = topic.category || '';
+      document.getElementById('inputDefinition').value = topic.definition;
+      document.getElementById('inputKeyPoints').value = topic.keyPoints.join('\n');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeModal() {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    topicForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const editId = document.getElementById('editTopicId').value;
+      const title = document.getElementById('inputTitle').value.trim();
+      const category = document.getElementById('inputCategory').value.trim() || 'Core';
+      const definition = document.getElementById('inputDefinition').value.trim();
+      const keyPoints = document.getElementById('inputKeyPoints').value
+        .split('\n')
+        .map(line => line.replace(/^[-•*]\s*/, '').trim())
+        .filter(Boolean);
+
+      if (!title || !definition || keyPoints.length === 0) {
+        showToast('Please fill title, definition, and at least 1 key point', 'warn');
+        return;
+      }
+
+      if (editId) {
+        const existing = state.topics.find(t => t.id === editId);
+        if (existing) {
+          existing.title = title;
+          existing.category = category;
+          existing.definition = definition;
+          existing.keyPoints = keyPoints;
+        }
+        showToast(`Updated "${title}"`, 'success');
+      } else {
+        const newTopic = {
+          id: 'topic-' + Date.now(),
+          isSample: false,
+          title,
+          category,
+          definition,
+          keyPoints,
+          stage: 0,
+          nextReviewDate: getTodayStr(),
+          lastReviewedDate: null,
+          easeFactor: 2.5,
+          reviewHistory: []
+        };
+        state.topics.unshift(newTopic);
+        showToast(`Added "${title}" to Today's Recall Queue`, 'success');
+      }
+
+      saveState();
+      closeModal();
+      renderAll();
+    });
+
+    // --- Event Listeners ---
+    document.getElementById('openAddModalBtn').addEventListener('click', openAddModal);
+    document.getElementById('closeModalBtn').addEventListener('click', closeModal);
+    document.getElementById('cancelModalBtn').addEventListener('click', closeModal);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+
+    // Filter Tabs
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.filter-btn').forEach(b => {
+          b.classList.remove('bg-neutral-800', 'text-white');
+          b.classList.add('text-neutral-400');
+        });
+        btn.classList.add('bg-neutral-800', 'text-white');
+        btn.classList.remove('text-neutral-400');
+        state.filter = btn.dataset.filter;
+        renderTopicsList();
+      });
+    });
+
+    // Search Input
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      renderTopicsList();
+    });
+
+    // Simulate +1 Day Clock
+    document.getElementById('simulateNextDayBtn').addEventListener('click', () => {
+      state.dayOffset += 1;
+      state.isRevealed = false;
+      state.scratchpadText = '';
+      saveState();
+      renderAll();
+      showToast(`Simulated +1 Day (${getTodayStr()})`, 'info');
+    });
+
+    document.getElementById('resetSimDayBtn').addEventListener('click', () => {
+      state.dayOffset = 0;
+      state.isRevealed = false;
+      state.scratchpadText = '';
+      saveState();
+      renderAll();
+      showToast('Clock reset to real today', 'info');
+    });
+
+    // Clear Sample Data
+    document.getElementById('clearSampleBtn').addEventListener('click', () => {
+      const before = state.topics.length;
+      state.topics = state.topics.filter(t => !t.isSample);
+      if (state.topics.length < before) {
+        saveState();
+        renderAll();
+        showToast('Sample topics cleared', 'warn');
+      } else {
+        showToast('No sample topics remaining', 'info');
+      }
+    });
+
+    // Export JSON Backup
+    document.getElementById('exportJsonBtn').addEventListener('click', () => {
+      const payload = JSON.stringify({
+        topics: state.topics,
+        activityLog: state.activityLog,
+        exportedAt: new Date().toISOString()
+      }, null, 2);
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `recallforge-backup-${getTodayStr()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Backup JSON downloaded', 'success');
+    });
+
+    // Import JSON Backup
+    document.getElementById('importJsonInput').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        try {
+          const parsed = JSON.parse(event.target.result);
+          if (!Array.isArray(parsed.topics)) throw new Error('Invalid format');
+          state.topics = parsed.topics;
+          state.activityLog = parsed.activityLog || {};
+          state.dayOffset = 0;
+          saveState();
+          renderAll();
+          showToast(`Imported ${state.topics.length} topics successfully`, 'success');
+        } catch (err) {
+          showToast('Invalid JSON backup file', 'warn');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+
+    // XSS Escape Helper
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // Boot Application
+    window.addEventListener('DOMContentLoaded', () => {
+      loadState();
+      renderAll();
+    });
+  </script>
+</body>
+</html>

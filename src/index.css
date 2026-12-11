@@ -1,0 +1,267 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-amoled: #000000;
+  --color-surface: #0A0A0C;
+  --color-surface-elevated: #141418;
+  --color-hairline: #1C1C22;
+  --color-hairline-strong: #2A2A34;
+  --color-text-primary: #F4F4F6;
+  --color-text-muted: #8E8E93;
+  --color-danger: #FF4D6D;
+}
+
+/* ============================================================================
+   Two-Tone AMOLED Color System (Fixed #000000 Base + User Primary & Secondary)
+   ============================================================================ */
+
+/* Primary Accent Tokens (CTAs, Active Nav, Primary Progress, Heatmap Scale) */
+:root,
+:root[data-rf-primary="cyan"] {
+  --primary-accent: #00E5FF;
+  --accent: #00E5FF;
+  --accent-hover: #33EEFF;
+  --accent-ink: #000000;
+  --accent-soft: rgba(0, 229, 255, 0.16);
+  --accent-border: rgba(0, 229, 255, 0.50);
+  --accent-glow: rgba(0, 229, 255, 0.34);
+  --accent-heat-1: rgba(0, 229, 255, 0.26);
+  --accent-heat-2: rgba(0, 229, 255, 0.52);
+  --accent-heat-3: rgba(0, 229, 255, 0.78);
+  --accent-heat-4: #00E5FF;
+}
+
+:root[data-rf-primary="emerald"] {
+  --accent: #00E676;
+  --accent-hover: #33F093;
+  --accent-ink: #000000;
+  --accent-soft: rgba(0, 230, 118, 0.16);
+  --accent-border: rgba(0, 230, 118, 0.52);
+  --accent-glow: rgba(0, 230, 118, 0.34);
+  --accent-heat-1: rgba(0, 230, 118, 0.26);
+  --accent-heat-2: rgba(0, 230, 118, 0.52);
+  --accent-heat-3: rgba(0, 230, 118, 0.78);
+  --accent-heat-4: #00E676;
+}
+
+:root[data-rf-primary="violet"] {
+  --accent: #9D3DFF;
+  --accent-hover: #B163FF;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(157, 61, 255, 0.20);
+  --accent-border: rgba(157, 61, 255, 0.58);
+  --accent-glow: rgba(157, 61, 255, 0.38);
+  --accent-heat-1: rgba(157, 61, 255, 0.30);
+  --accent-heat-2: rgba(157, 61, 255, 0.56);
+  --accent-heat-3: rgba(157, 61, 255, 0.82);
+  --accent-heat-4: #9D3DFF;
+}
+
+:root[data-rf-primary="blue"] {
+  --accent: #2E8BFF;
+  --accent-hover: #54A1FF;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(46, 139, 255, 0.18);
+  --accent-border: rgba(46, 139, 255, 0.55);
+  --accent-glow: rgba(46, 139, 255, 0.36);
+  --accent-heat-1: rgba(46, 139, 255, 0.28);
+  --accent-heat-2: rgba(46, 139, 255, 0.54);
+  --accent-heat-3: rgba(46, 139, 255, 0.80);
+  --accent-heat-4: #2E8BFF;
+}
+
+:root[data-rf-primary="amber"] {
+  --accent: #FF9F0A;
+  --accent-hover: #FFB33D;
+  --accent-ink: #000000;
+  --accent-soft: rgba(255, 159, 10, 0.17);
+  --accent-border: rgba(255, 159, 10, 0.54);
+  --accent-glow: rgba(255, 159, 10, 0.36);
+  --accent-heat-1: rgba(255, 159, 10, 0.28);
+  --accent-heat-2: rgba(255, 159, 10, 0.54);
+  --accent-heat-3: rgba(255, 159, 10, 0.80);
+  --accent-heat-4: #FF9F0A;
+}
+
+:root[data-rf-primary="coral"] {
+  --accent: #FF5A36;
+  --accent-hover: #FF785A;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(255, 90, 54, 0.18);
+  --accent-border: rgba(255, 90, 54, 0.56);
+  --accent-glow: rgba(255, 90, 54, 0.36);
+  --accent-heat-1: rgba(255, 90, 54, 0.28);
+  --accent-heat-2: rgba(255, 90, 54, 0.54);
+  --accent-heat-3: rgba(255, 90, 54, 0.80);
+  --accent-heat-4: #FF5A36;
+}
+
+:root[data-rf-primary="aqua"] {
+  --accent: #00FFC8;
+  --accent-hover: #3DFFD5;
+  --accent-ink: #000000;
+  --accent-soft: rgba(0, 255, 200, 0.16);
+  --accent-border: rgba(0, 255, 200, 0.52);
+  --accent-glow: rgba(0, 255, 200, 0.34);
+  --accent-heat-1: rgba(0, 255, 200, 0.26);
+  --accent-heat-2: rgba(0, 255, 200, 0.52);
+  --accent-heat-3: rgba(0, 255, 200, 0.78);
+  --accent-heat-4: #00FFC8;
+}
+
+:root[data-rf-primary="rose"] {
+  --accent: #FF3B8D;
+  --accent-hover: #FF62A4;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(255, 59, 141, 0.18);
+  --accent-border: rgba(255, 59, 141, 0.56);
+  --accent-glow: rgba(255, 59, 141, 0.36);
+  --accent-heat-1: rgba(255, 59, 141, 0.28);
+  --accent-heat-2: rgba(255, 59, 141, 0.54);
+  --accent-heat-3: rgba(255, 59, 141, 0.80);
+  --accent-heat-4: #FF3B8D;
+}
+
+/* Secondary Complementary Accent Tokens (Due labels, Rank/Streak, Secondary Highlights) */
+:root,
+:root[data-rf-secondary="emerald"] {
+  --secondary-accent: #00E676;
+  --secondary: #00E676;
+  --secondary-hover: #33F093;
+  --secondary-ink: #000000;
+  --secondary-soft: rgba(0, 230, 118, 0.15);
+  --secondary-border: rgba(0, 230, 118, 0.48);
+  --secondary-glow: rgba(0, 230, 118, 0.30);
+}
+
+:root[data-rf-secondary="cyan"] {
+  --secondary: #00E5FF;
+  --secondary-hover: #33EEFF;
+  --secondary-ink: #000000;
+  --secondary-soft: rgba(0, 229, 255, 0.15);
+  --secondary-border: rgba(0, 229, 255, 0.48);
+  --secondary-glow: rgba(0, 229, 255, 0.30);
+}
+
+:root[data-rf-secondary="amber"] {
+  --secondary: #FF9F0A;
+  --secondary-hover: #FFB33D;
+  --secondary-ink: #000000;
+  --secondary-soft: rgba(255, 159, 10, 0.16);
+  --secondary-border: rgba(255, 159, 10, 0.50);
+  --secondary-glow: rgba(255, 159, 10, 0.32);
+}
+
+:root[data-rf-secondary="coral"] {
+  --secondary: #FF5A36;
+  --secondary-hover: #FF785A;
+  --secondary-ink: #FFFFFF;
+  --secondary-soft: rgba(255, 90, 54, 0.16);
+  --secondary-border: rgba(255, 90, 54, 0.52);
+  --secondary-glow: rgba(255, 90, 54, 0.32);
+}
+
+:root[data-rf-secondary="violet"] {
+  --secondary: #9D3DFF;
+  --secondary-hover: #B163FF;
+  --secondary-ink: #FFFFFF;
+  --secondary-soft: rgba(157, 61, 255, 0.18);
+  --secondary-border: rgba(157, 61, 255, 0.54);
+  --secondary-glow: rgba(157, 61, 255, 0.34);
+}
+
+:root[data-rf-secondary="blue"] {
+  --secondary: #2E8BFF;
+  --secondary-hover: #54A1FF;
+  --secondary-ink: #FFFFFF;
+  --secondary-soft: rgba(46, 139, 255, 0.16);
+  --secondary-border: rgba(46, 139, 255, 0.52);
+  --secondary-glow: rgba(46, 139, 255, 0.32);
+}
+
+:root[data-rf-secondary="aqua"] {
+  --secondary: #00FFC8;
+  --secondary-hover: #3DFFD5;
+  --secondary-ink: #000000;
+  --secondary-soft: rgba(0, 255, 200, 0.15);
+  --secondary-border: rgba(0, 255, 200, 0.48);
+  --secondary-glow: rgba(0, 255, 200, 0.30);
+}
+
+:root[data-rf-secondary="rose"] {
+  --secondary: #FF3B8D;
+  --secondary-hover: #FF62A4;
+  --secondary-ink: #FFFFFF;
+  --secondary-soft: rgba(255, 59, 141, 0.16);
+  --secondary-border: rgba(255, 59, 141, 0.52);
+  --secondary-glow: rgba(255, 59, 141, 0.32);
+}
+
+/* Preserve natural, full-color native emoji rendering without monochrome tinting */
+.emoji-natural {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1;
+  color: initial;
+  -webkit-text-fill-color: initial;
+  filter: none;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #000000;
+    color: #F4F4F6;
+    font-family: var(--font-sans);
+    letter-spacing: 0.01em;
+    color-scheme: dark;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  /* Custom AMOLED subtle scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #000000;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #1C1C22;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #2A2A34;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

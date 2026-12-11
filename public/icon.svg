@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#000000" />
+  <rect x="24" y="24" width="464" height="464" rx="96" fill="#0D0D0F" stroke="#1F2937" stroke-width="6" />
+  <!-- Outer spaced-repetition ring -->
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#18222B" stroke-width="24" />
+  <!-- Cyan active recall progress arc -->
+  <path
+    d="M 256 112 A 144 144 0 1 1 132 328"
+    fill="none"
+    stroke="#00E5FF"
+    stroke-width="24"
+    stroke-linecap="round"
+  />
+  <!-- Green mastery pulse dot -->
+  <circle cx="132" cy="328" r="20" fill="#00E676" />
+  <!-- Geometric R-bolt / recall spark core -->
+  <path
+    d="M 272 178 L 210 264 H 258 L 240 334 L 302 248 H 254 Z"
+    fill="#F5F5F7"
+  />
+</svg>
