@@ -57,6 +57,7 @@ interface SpeechRecognitionLike {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
+  onstart?: (() => void) | null;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
@@ -64,6 +65,9 @@ interface SpeechRecognitionLike {
   stop: () => void;
   abort: () => void;
 }
+
+const VOICE_REARM_COOLDOWN_MS = 200;
+const MAX_VOICE_REARM_RETRIES = 4;
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
@@ -135,6 +139,39 @@ function appendDeduplicatedSpeechChunk(existing: string, incoming: string): stri
   }
 
   return `${base} ${remainder.join(' ')}`;
+}
+
+function stripCommittedOverlapFromInterim(committed: string, interim: string): string {
+  const cleanInterim = dedupeAdjacentSpeechWords(interim);
+  if (!cleanInterim) return '';
+
+  const base = committed.trimEnd();
+  if (!base) return cleanInterim;
+
+  const baseWords = base.split(/\s+/).filter(Boolean);
+  const interimWords = cleanInterim.split(/\s+/).filter(Boolean);
+  const normBase = baseWords.map(normalizeSpeechWord);
+  const normInterim = interimWords.map(normalizeSpeechWord);
+
+  const maxOverlap = Math.min(normBase.length, normInterim.length);
+  let overlapLen = 0;
+  for (let len = maxOverlap; len >= 1; len -= 1) {
+    let matches = true;
+    for (let j = 0; j < len; j += 1) {
+      const a = normBase[normBase.length - len + j];
+      const b = normInterim[j];
+      if (!a || !b || a !== b) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      overlapLen = len;
+      break;
+    }
+  }
+
+  return interimWords.slice(overlapLen).join(' ');
 }
 
 interface ActiveRecallModalProps {
@@ -223,13 +260,18 @@ export function ActiveRecallModal({
   const [isRevealed, setIsRevealed] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
 
-  // Voice Recall (Web Speech API) state
+  // Voice Recall (Web Speech API) state — continuous session loop for desktop & Android WebView
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionConstructor()), []);
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
+  const isVoiceSessionActiveRef = useRef(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceRestartTimerRef = useRef<number | null>(null);
   const finalizedResultsRef = useRef<Map<number, string>>(new Map());
+  const committedVoiceBufferRef = useRef('');
+  const attemptRef = useRef('');
+  const consecutiveVoiceFailuresRef = useRef(0);
 
   // Scan Written Note (Tesseract.js OCR) state
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
@@ -255,20 +297,43 @@ export function ActiveRecallModal({
   const ocrRunIdRef = useRef(0);
   const celebrationTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    attemptRef.current = attempt;
+  }, [attempt]);
+
+  const clearVoiceRestartTimer = useCallback(() => {
+    if (voiceRestartTimerRef.current !== null) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = null;
+    }
+  }, []);
+
   const stopVoiceRecognition = useCallback(() => {
+    isVoiceSessionActiveRef.current = false;
+    consecutiveVoiceFailuresRef.current = 0;
+    clearVoiceRestartTimer();
+
     if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // Ignore stop errors
-      }
+      const active = recognitionRef.current;
       recognitionRef.current = null;
+      try {
+        active.onstart = null;
+        active.onresult = null;
+        active.onerror = null;
+        active.onend = null;
+        active.stop();
+      } catch {
+        try {
+          active.abort();
+        } catch {
+          // Ignore stop/abort errors
+        }
+      }
     }
     finalizedResultsRef.current.clear();
     setIsListening(false);
     setInterimTranscript('');
-  }, []);
+  }, [clearVoiceRestartTimer]);
 
   const stopOcrWorker = useCallback(() => {
     ocrRunIdRef.current += 1;
@@ -289,6 +354,8 @@ export function ActiveRecallModal({
     }
     setCelebration(null);
     setAttempt('');
+    attemptRef.current = '';
+    committedVoiceBufferRef.current = '';
     setActiveChannel('type');
     setIsRevealed(false);
     setVoiceMessage(null);
@@ -326,11 +393,161 @@ export function ActiveRecallModal({
     };
   }, [scanPreviewUrl]);
 
+  const startVoiceSegment = useCallback(() => {
+    if (!isVoiceSessionActiveRef.current) return;
+
+    const SpeechCtor = getSpeechRecognitionConstructor();
+    if (!SpeechCtor) {
+      stopVoiceRecognition();
+      setVoiceMessage(
+        'Microphone access granted, but live speech-to-text is not built into this browser. Try Chrome, Edge, or Safari, or type your recall below.'
+      );
+      return;
+    }
+
+    clearVoiceRestartTimer();
+
+    const scheduleRearm = () => {
+      if (!isVoiceSessionActiveRef.current) return;
+      clearVoiceRestartTimer();
+      voiceRestartTimerRef.current = window.setTimeout(() => {
+        voiceRestartTimerRef.current = null;
+        if (!isVoiceSessionActiveRef.current) return;
+        startVoiceSegment();
+      }, VOICE_REARM_COOLDOWN_MS);
+    };
+
+    try {
+      const recognition = new SpeechCtor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+      finalizedResultsRef.current.clear();
+
+      recognition.onstart = () => {
+        consecutiveVoiceFailuresRef.current = 0;
+        if (isVoiceSessionActiveRef.current) {
+          setIsListening(true);
+        }
+      };
+
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        if (!isVoiceSessionActiveRef.current) return;
+        consecutiveVoiceFailuresRef.current = 0;
+
+        let finalChunk = '';
+        let interimChunk = '';
+        const startIdx = Math.max(0, event.resultIndex ?? 0);
+        const endIdx = event.results.length - 1;
+
+        for (let i = startIdx; i <= endIdx; i += 1) {
+          const res = event.results[i];
+          const text = (res?.[0]?.transcript ?? '').trim();
+          if (!text) continue;
+
+          if (res.isFinal) {
+            const normalized = dedupeAdjacentSpeechWords(text).toLowerCase();
+            if (finalizedResultsRef.current.get(i) === normalized) {
+              continue;
+            }
+            finalizedResultsRef.current.set(i, normalized);
+            finalChunk = appendDeduplicatedSpeechChunk(finalChunk, text);
+          } else {
+            interimChunk = appendDeduplicatedSpeechChunk(interimChunk, text);
+          }
+        }
+
+        if (finalChunk) {
+          const nextCommitted = appendDeduplicatedSpeechChunk(
+            committedVoiceBufferRef.current,
+            finalChunk
+          );
+          if (nextCommitted !== committedVoiceBufferRef.current) {
+            committedVoiceBufferRef.current = nextCommitted;
+            attemptRef.current = nextCommitted;
+            setAttempt(nextCommitted);
+          }
+        }
+
+        setInterimTranscript(
+          stripCommittedOverlapFromInterim(committedVoiceBufferRef.current, interimChunk)
+        );
+      };
+
+      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        const err = event.error;
+        const isTransientSilenceOrReset =
+          err === 'no-speech' || err === 'no-match' || err === 'aborted';
+
+        if (isTransientSilenceOrReset && isVoiceSessionActiveRef.current) {
+          // Keep the continuous voice session alive on Android silence / no-match timeouts
+          finalizedResultsRef.current.clear();
+          setInterimTranscript('');
+          if (recognitionRef.current === recognition) {
+            recognitionRef.current = null;
+          }
+          scheduleRearm();
+          return;
+        }
+
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          setVoiceMessage(
+            'Microphone access was denied. Allow microphone permissions in your browser to dictate your answer.'
+          );
+        } else if (err === 'audio-capture') {
+          setVoiceMessage(
+            'No active microphone was detected. Check your device audio settings and retry.'
+          );
+        } else if (err === 'network') {
+          setVoiceMessage(
+            'Voice recognition requires an active internet connection in this browser. You can keep typing your recall below.'
+          );
+        } else if (!isTransientSilenceOrReset) {
+          setVoiceMessage(`Voice transcription stopped (${err}). You can keep typing below.`);
+        }
+        stopVoiceRecognition();
+      };
+
+      recognition.onend = () => {
+        finalizedResultsRef.current.clear();
+        setInterimTranscript('');
+        if (recognitionRef.current === recognition) {
+          recognitionRef.current = null;
+        }
+
+        if (isVoiceSessionActiveRef.current) {
+          // Automatically re-arm after 200ms cooldown so Android keeps listening across pauses
+          scheduleRearm();
+        } else {
+          setIsListening(false);
+        }
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+      setIsListening(true);
+    } catch {
+      recognitionRef.current = null;
+      finalizedResultsRef.current.clear();
+      consecutiveVoiceFailuresRef.current += 1;
+
+      if (
+        isVoiceSessionActiveRef.current &&
+        consecutiveVoiceFailuresRef.current <= MAX_VOICE_REARM_RETRIES
+      ) {
+        scheduleRearm();
+      } else {
+        stopVoiceRecognition();
+        setVoiceMessage('Could not start microphone transcription in this context.');
+      }
+    }
+  }, [clearVoiceRestartTimer, stopVoiceRecognition]);
+
   const toggleVoiceRecall = useCallback(async () => {
     setActiveChannel('voice');
     setVoiceMessage(null);
 
-    if (isListening) {
+    if (isVoiceSessionActiveRef.current || isListening) {
       stopVoiceRecognition();
       return;
     }
@@ -359,78 +576,12 @@ export function ActiveRecallModal({
       return;
     }
 
-    try {
-      const recognition = new SpeechCtor();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
-      finalizedResultsRef.current.clear();
-
-      recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        let finalChunk = '';
-        let interimChunk = '';
-        const startIdx = Math.max(0, event.resultIndex ?? 0);
-        const endIdx = event.results.length - 1;
-
-        for (let i = startIdx; i <= endIdx; i += 1) {
-          const res = event.results[i];
-          const text = (res?.[0]?.transcript ?? '').trim();
-          if (!text) continue;
-
-          if (res.isFinal) {
-            const normalized = dedupeAdjacentSpeechWords(text).toLowerCase();
-            if (finalizedResultsRef.current.get(i) === normalized) {
-              continue;
-            }
-            finalizedResultsRef.current.set(i, normalized);
-            finalChunk = appendDeduplicatedSpeechChunk(finalChunk, text);
-          } else {
-            interimChunk = appendDeduplicatedSpeechChunk(interimChunk, text);
-          }
-        }
-
-        if (finalChunk) {
-          setAttempt((prev) => appendDeduplicatedSpeechChunk(prev, finalChunk));
-        }
-        setInterimTranscript(interimChunk);
-      };
-
-      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setVoiceMessage(
-            'Microphone access was denied. Allow microphone permissions in your browser to dictate your answer.'
-          );
-        } else if (event.error === 'network') {
-          setVoiceMessage(
-            'Voice recognition requires an active internet connection in this browser. You can keep typing your recall below.'
-          );
-        } else if (event.error === 'no-speech') {
-          setVoiceMessage('No speech detected. Tap the microphone again and speak clearly.');
-        } else if (event.error !== 'aborted') {
-          setVoiceMessage(`Voice transcription stopped (${event.error}). You can keep typing below.`);
-        }
-        finalizedResultsRef.current.clear();
-        setIsListening(false);
-        setInterimTranscript('');
-        recognitionRef.current = null;
-      };
-
-      recognition.onend = () => {
-        finalizedResultsRef.current.clear();
-        setIsListening(false);
-        setInterimTranscript('');
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-      setIsListening(true);
-    } catch {
-      finalizedResultsRef.current.clear();
-      setVoiceMessage('Could not start microphone transcription in this context.');
-      setIsListening(false);
-    }
-  }, [isListening, stopVoiceRecognition]);
+    isVoiceSessionActiveRef.current = true;
+    consecutiveVoiceFailuresRef.current = 0;
+    committedVoiceBufferRef.current = attemptRef.current;
+    setIsListening(true);
+    startVoiceSegment();
+  }, [isListening, startVoiceSegment, stopVoiceRecognition]);
 
   const runHandwrittenNoteOcr = useCallback(async (file: File) => {
     const runId = ++ocrRunIdRef.current;
@@ -536,7 +687,7 @@ export function ActiveRecallModal({
     const base = attempt.trim();
     const interim = interimTranscript.trim();
     if (!interim) return base;
-    return base ? `${base} ${interim}` : interim;
+    return appendDeduplicatedSpeechChunk(base, interim);
   }, [attempt, interimTranscript]);
 
   const wordCount = useMemo(() => {
@@ -556,11 +707,10 @@ export function ActiveRecallModal({
 
   const handleReveal = useCallback(() => {
     if (interimTranscript.trim()) {
-      setAttempt((prev) => {
-        const base = prev.trimEnd();
-        const extra = interimTranscript.trim();
-        return base ? `${base} ${extra}` : extra;
-      });
+      const merged = appendDeduplicatedSpeechChunk(attemptRef.current, interimTranscript);
+      committedVoiceBufferRef.current = merged;
+      attemptRef.current = merged;
+      setAttempt(merged);
     }
     stopVoiceRecognition();
     playTapSound();
@@ -1040,7 +1190,12 @@ export function ActiveRecallModal({
                   ref={textareaRef}
                   id="recall-modal-scratchpad"
                   value={attempt}
-                  onChange={(e) => setAttempt(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    attemptRef.current = nextVal;
+                    committedVoiceBufferRef.current = nextVal;
+                    setAttempt(nextVal);
+                  }}
                   placeholder="Write, dictate via Voice Recall, or scan a photo of your handwritten notes from memory..."
                   className="flex-1 w-full min-h-[210px] sm:min-h-[260px] bg-black border border-[#1C1C22] focus:border-[var(--accent)] rounded-xl p-4 sm:p-5 text-[15px] leading-relaxed text-[#F4F4F6] placeholder:text-[#5A5A63] resize-none outline-none transition-colors"
                   autoComplete="off"
