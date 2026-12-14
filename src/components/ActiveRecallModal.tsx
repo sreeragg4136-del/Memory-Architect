@@ -76,6 +76,67 @@ function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null 
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
+function normalizeSpeechWord(word: string): string {
+  return word.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+}
+
+function dedupeAdjacentSpeechWords(text: string): string {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return words.join(' ');
+
+  const deduped: string[] = [];
+  for (const word of words) {
+    const prev = deduped[deduped.length - 1];
+    const normCur = normalizeSpeechWord(word);
+    const normPrev = prev ? normalizeSpeechWord(prev) : '';
+    if (prev && normCur && normCur === normPrev) {
+      continue;
+    }
+    deduped.push(word);
+  }
+  return deduped.join(' ');
+}
+
+function appendDeduplicatedSpeechChunk(existing: string, incoming: string): string {
+  const cleanIncoming = dedupeAdjacentSpeechWords(incoming);
+  if (!cleanIncoming) return existing;
+
+  const base = existing.trimEnd();
+  if (!base) return cleanIncoming;
+
+  const baseWords = base.split(/\s+/).filter(Boolean);
+  const incomingWords = cleanIncoming.split(/\s+/).filter(Boolean);
+  const normBase = baseWords.map(normalizeSpeechWord);
+  const normIncoming = incomingWords.map(normalizeSpeechWord);
+
+  // Strip the longest overlapping suffix of `base` that matches a prefix of `incoming`
+  // (prevents mobile Chrome's cumulative isFinal emissions from repeating words/phrases)
+  const maxOverlap = Math.min(normBase.length, normIncoming.length);
+  let overlapLen = 0;
+  for (let len = maxOverlap; len >= 1; len -= 1) {
+    let matches = true;
+    for (let j = 0; j < len; j += 1) {
+      const a = normBase[normBase.length - len + j];
+      const b = normIncoming[j];
+      if (!a || !b || a !== b) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      overlapLen = len;
+      break;
+    }
+  }
+
+  const remainder = incomingWords.slice(overlapLen);
+  if (remainder.length === 0) {
+    return base;
+  }
+
+  return `${base} ${remainder.join(' ')}`;
+}
+
 interface ActiveRecallModalProps {
   topic: TopicCard;
   queuePosition?: { current: number; total: number } | null;
@@ -168,6 +229,7 @@ export function ActiveRecallModal({
   const [interimTranscript, setInterimTranscript] = useState('');
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const finalizedResultsRef = useRef<Map<number, string>>(new Map());
 
   // Scan Written Note (Tesseract.js OCR) state
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
@@ -203,6 +265,7 @@ export function ActiveRecallModal({
       }
       recognitionRef.current = null;
     }
+    finalizedResultsRef.current.clear();
     setIsListening(false);
     setInterimTranscript('');
   }, []);
@@ -301,29 +364,35 @@ export function ActiveRecallModal({
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = 'en-US';
+      finalizedResultsRef.current.clear();
 
       recognition.onresult = (event: SpeechRecognitionEventLike) => {
         let finalChunk = '';
         let interimChunk = '';
+        const startIdx = Math.max(0, event.resultIndex ?? 0);
+        const endIdx = event.results.length - 1;
 
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        for (let i = startIdx; i <= endIdx; i += 1) {
           const res = event.results[i];
-          const text = res[0]?.transcript ?? '';
+          const text = (res?.[0]?.transcript ?? '').trim();
+          if (!text) continue;
+
           if (res.isFinal) {
-            finalChunk += text;
+            const normalized = dedupeAdjacentSpeechWords(text).toLowerCase();
+            if (finalizedResultsRef.current.get(i) === normalized) {
+              continue;
+            }
+            finalizedResultsRef.current.set(i, normalized);
+            finalChunk = appendDeduplicatedSpeechChunk(finalChunk, text);
           } else {
-            interimChunk += text;
+            interimChunk = appendDeduplicatedSpeechChunk(interimChunk, text);
           }
         }
 
-        if (finalChunk.trim()) {
-          setAttempt((prev) => {
-            const base = prev.trimEnd();
-            const addition = finalChunk.trim();
-            return base ? `${base} ${addition}` : addition;
-          });
+        if (finalChunk) {
+          setAttempt((prev) => appendDeduplicatedSpeechChunk(prev, finalChunk));
         }
-        setInterimTranscript(interimChunk.trim());
+        setInterimTranscript(interimChunk);
       };
 
       recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
@@ -340,12 +409,14 @@ export function ActiveRecallModal({
         } else if (event.error !== 'aborted') {
           setVoiceMessage(`Voice transcription stopped (${event.error}). You can keep typing below.`);
         }
+        finalizedResultsRef.current.clear();
         setIsListening(false);
         setInterimTranscript('');
         recognitionRef.current = null;
       };
 
       recognition.onend = () => {
+        finalizedResultsRef.current.clear();
         setIsListening(false);
         setInterimTranscript('');
         recognitionRef.current = null;
@@ -355,6 +426,7 @@ export function ActiveRecallModal({
       recognition.start();
       setIsListening(true);
     } catch {
+      finalizedResultsRef.current.clear();
       setVoiceMessage('Could not start microphone transcription in this context.');
       setIsListening(false);
     }
