@@ -110,13 +110,21 @@ async function startServer() {
       await ensureDatabaseSchema();
 
       const uid = deriveEmailUid(rawEmail);
-      const existingRows = await db
+      const existingByUid = await db
         .select()
         .from(users)
         .where(eq(users.uid, uid))
         .limit(1);
 
-      let userRow = existingRows[0];
+      let userRow = existingByUid[0];
+      if (!userRow) {
+        const existingByEmail = await db
+          .select()
+          .from(users)
+          .where(eq(users.email, rawEmail))
+          .limit(1);
+        userRow = existingByEmail[0];
+      }
 
       if (userRow) {
         if (!userRow.passphraseHash) {
@@ -162,7 +170,7 @@ async function startServer() {
         authMethod: 'email',
       });
 
-      setSessionCookie(res, token);
+      setSessionCookie(res, token, req);
 
       res.json({
         token,
@@ -198,22 +206,24 @@ async function startServer() {
       const email = (decoded.email ?? '').trim().toLowerCase();
       const displayName = typeof decoded.name === 'string' ? decoded.name : null;
 
+      let canonicalUid = decoded.uid;
       if (isDatabaseConfigured()) {
-        await getOrCreateUser(decoded.uid, email, displayName);
+        const canonicalUser = await getOrCreateUser(decoded.uid, email, displayName);
+        canonicalUid = canonicalUser.uid;
       }
 
       const sessionToken = signSessionToken({
-        uid: decoded.uid,
+        uid: canonicalUid,
         email,
         displayName,
         authMethod: 'google',
       });
 
-      setSessionCookie(res, sessionToken);
+      setSessionCookie(res, sessionToken, req);
 
       res.json({
         user: {
-          uid: decoded.uid,
+          uid: canonicalUid,
           email,
           displayName,
           authMethod: 'google' as const,
@@ -236,7 +246,7 @@ async function startServer() {
 
     const payload = verifySessionToken(cookieToken);
     if (!payload) {
-      clearSessionCookie(res);
+      clearSessionCookie(res, req);
       res.json({ authenticated: false, user: null });
       return;
     }
@@ -253,8 +263,8 @@ async function startServer() {
   });
 
   // Clear persistent session cookie on explicit Unlink / Sign out
-  app.post('/api/auth/logout', (_req, res) => {
-    clearSessionCookie(res);
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(res, req);
     res.json({ ok: true });
   });
 
