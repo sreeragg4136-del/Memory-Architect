@@ -143,28 +143,44 @@ export function parseCookieHeader(header: string | undefined): Record<string, st
   return result;
 }
 
-export function setSessionCookie(res: Response, token: string): void {
-  const cookieStr = [
+function isHttpsRequest(req?: { secure?: boolean; headers?: Record<string, unknown> }): boolean {
+  if (!req) return true;
+  if (req.secure) return true;
+  const proto = req.headers?.['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return false;
+}
+
+export function setSessionCookie(
+  res: Response,
+  token: string,
+  req?: { secure?: boolean; headers?: Record<string, unknown> }
+): void {
+  const isHttps = isHttpsRequest(req);
+  const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     `Max-Age=${TOKEN_TTL_SECONDS}`,
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
-  ].join('; ');
-  res.setHeader('Set-Cookie', cookieStr);
+    ...(isHttps ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-export function clearSessionCookie(res: Response): void {
-  const cookieStr = [
+export function clearSessionCookie(
+  res: Response,
+  req?: { secure?: boolean; headers?: Record<string, unknown> }
+): void {
+  const isHttps = isHttpsRequest(req);
+  const parts = [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
     'Max-Age=0',
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
-  ].join('; ');
-  res.setHeader('Set-Cookie', cookieStr);
+    ...(isHttps ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
+

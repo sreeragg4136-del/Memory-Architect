@@ -69,6 +69,7 @@ import {
   checkServerSession,
   clearMemorySessionToken,
   establishGoogleSessionCookie,
+  flushSyncKeepalive,
   getMemorySessionToken,
   isGoogleOAuthConfigured,
   logOut,
@@ -176,6 +177,8 @@ function buildMetaSyncPayload(params: {
   lastActivityDate: string | null;
   achievements: Record<string, string>;
   appPreferences: Record<string, unknown>;
+  forceReplaceActivityLog?: boolean;
+  isExplicitReset?: boolean;
 }) {
   const cleanAchievements = sanitizeSequentialAchievements(params.achievements);
   const parsed = parseAppPreferences(params.appPreferences, cleanAchievements);
@@ -217,6 +220,8 @@ function buildMetaSyncPayload(params: {
     unlockedMilestones: Object.keys(cleanAchievements),
     achievements: cleanAchievements,
     appPreferences: syncedPrefs,
+    ...(params.forceReplaceActivityLog ? { forceReplaceActivityLog: true } : {}),
+    ...(params.isExplicitReset ? { isExplicitReset: true } : {}),
   };
 }
 
@@ -510,6 +515,7 @@ export default function App() {
         lastActivityDate: sourceBundle.lastActivityDate,
         achievements: nextAchievements,
         appPreferences: nextPrefsInput,
+        isExplicitReset: evaluation.didReset,
       });
 
       applyLiveThemeVariables({
@@ -545,11 +551,13 @@ export default function App() {
     }
   }, [activeScopeId, dayOffset, enforceInactivityCheck, virtualToday]);
 
-  // Switch active user scope cleanly, migrating custom guest work on first account link
+  // Switch active user scope cleanly, migrating real guest topics without ever overwriting cloud progress
   const switchToAccountScope = useCallback((account: LinkedAccountInfo) => {
     const prevScope = activeScopeRef.current;
     const prevBundle = bundleRef.current;
     saveLastLinkedAccount(account);
+    linkedAccountRef.current = account;
+    activeScopeRef.current = account.uid;
     setLinkedAccount(account);
 
     if (prevScope === account.uid) {
@@ -558,21 +566,24 @@ export default function App() {
 
     if (hasScopedCache(account.uid)) {
       const existing = loadScopedBundle(account.uid);
+      bundleRef.current = existing;
       setBundle(existing);
       return;
     }
 
-    // Carry over user-authored guest topics & progress into the newly linked account (no dummy seeds)
+    // Carry over ONLY genuine user-authored guest topics (never push empty guest meta over cloud data!)
     const guestCustomTopics =
       prevScope === 'guest'
         ? prevBundle.appState.topics.filter((t) => !isBuiltInSampleTopic(t))
         : [];
+    const guestHasRealActivity =
+      prevScope === 'guest' &&
+      (guestCustomTopics.length > 0 ||
+        Object.values(prevBundle.appState.activityLog).some((count) => Number(count) > 0) ||
+        prevBundle.xp > 0);
 
     const initialTopics = guestCustomTopics;
-    const initialActivityLog =
-      prevScope === 'guest' && Object.keys(prevBundle.appState.activityLog).length > 0
-        ? prevBundle.appState.activityLog
-        : {};
+    const initialActivityLog = guestHasRealActivity ? prevBundle.appState.activityLog : {};
 
     const nowIso = new Date().toISOString();
     let initialQueue: SyncQueueItem[] = [];
@@ -584,46 +595,28 @@ export default function App() {
         payload: topic,
       });
     }
-    if (prevScope === 'guest') {
-      initialQueue = enqueueSyncOperation(initialQueue, {
-        id: 'user_meta',
-        type: 'upsert_meta',
-        updatedAt: nowIso,
-        payload: buildMetaSyncPayload({
-          activityLog: initialActivityLog,
-          reminder: prevBundle.reminder,
-          xp: prevBundle.xp,
-          streakDays: prevBundle.streakDays,
-          streakBest: prevBundle.streakBest,
-          lastActivityDate: prevBundle.lastActivityDate,
-          achievements: prevBundle.achievements,
-          appPreferences: prevBundle.appPreferences,
-        }),
-      });
-    }
 
+    // Always start settingsUpdatedAt at epoch on a fresh device login so remote cloud
+    // streaks, 90-day heatmap tiles, XP, achievements, and themes win during the initial pull.
     const freshBundle: ScopedCacheBundle = {
       appState: {
         topics: initialTopics,
         activityLog: initialActivityLog,
         dayOffset: 0,
       },
-      reminder:
-        prevScope === 'guest'
-          ? prevBundle.reminder
-          : { enabled: false, time: '08:30', lastNotifiedDateKey: null },
-      xp: prevScope === 'guest' ? prevBundle.xp : 0,
-      streakDays: prevScope === 'guest' ? prevBundle.streakDays : 0,
-      streakBest: prevScope === 'guest' ? prevBundle.streakBest : 0,
-      lastActivityDate: prevScope === 'guest' ? prevBundle.lastActivityDate : null,
-      achievements: prevScope === 'guest' ? prevBundle.achievements : {},
-      appPreferences: prevScope === 'guest' ? prevBundle.appPreferences : {},
-      settingsUpdatedAt:
-        prevScope === 'guest' ? prevBundle.settingsUpdatedAt : '1970-01-01T00:00:00.000Z',
+      reminder: { enabled: false, time: '08:30', lastNotifiedDateKey: null },
+      xp: guestHasRealActivity ? prevBundle.xp : 0,
+      streakDays: guestHasRealActivity ? prevBundle.streakDays : 0,
+      streakBest: guestHasRealActivity ? prevBundle.streakBest : 0,
+      lastActivityDate: guestHasRealActivity ? prevBundle.lastActivityDate : null,
+      achievements: guestHasRealActivity ? prevBundle.achievements : {},
+      appPreferences: {},
+      settingsUpdatedAt: '1970-01-01T00:00:00.000Z',
       syncQueue: initialQueue,
       lastSyncedAt: null,
     };
 
+    bundleRef.current = freshBundle;
     saveScopedBundle(account.uid, freshBundle);
     setBundle(freshBundle);
   }, []);
@@ -631,7 +624,10 @@ export default function App() {
   // Core Sync Routine: Flushes pending/failed syncQueue via last-write-wins & pulls remote state
   const runSyncNow = useCallback(
     async (options?: { manual?: boolean }) => {
-      if (syncInFlightRef.current) return;
+      if (syncInFlightRef.current) {
+        urgentFlushRef.current = true;
+        return;
+      }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         if (options?.manual) {
           showToast('Offline — queued changes will upload automatically when online.');
@@ -739,6 +735,7 @@ export default function App() {
         );
         const finalBundle = afterInactivityReset ?? merged;
         bundleRef.current = finalBundle;
+        saveScopedBundle(scopeAtStart, finalBundle);
         setBundle(finalBundle);
 
         // If first-time link discovered local topics not yet in Postgres, push them immediately once
@@ -822,6 +819,31 @@ export default function App() {
     [enforceInactivityCheck, showToast]
   );
 
+  // Helper to commit any local mutation immediately to storage + trigger cloud sync without delay
+  const commitBundleMutation = useCallback(
+    (updater: (prev: ScopedCacheBundle) => ScopedCacheBundle) => {
+      const next = updater(bundleRef.current);
+      bundleRef.current = next;
+      saveScopedBundle(activeScopeRef.current, next);
+      setBundle(next);
+
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        linkedAccountRef.current &&
+        linkedAccountRef.current.authMethod !== 'offline_email'
+      ) {
+        if (syncInFlightRef.current) {
+          urgentFlushRef.current = true;
+        } else {
+          void runSyncNow();
+        }
+      }
+      return next;
+    },
+    [runSyncNow]
+  );
+
   // Restore persistent 30-day HttpOnly cookie session on browser refresh (zero re-login flash)
   useEffect(() => {
     if (!isOnline) return;
@@ -840,7 +862,7 @@ export default function App() {
         switchToAccountScope(restored);
         window.setTimeout(() => {
           void runSyncNow();
-        }, 120);
+        }, 40);
       } else if (
         linkedAccountRef.current?.authMethod === 'email' &&
         !getMemorySessionToken()
@@ -860,21 +882,38 @@ export default function App() {
       if (user) {
         setFirebaseUserUid(user.uid);
         setSessionExpired(false);
-        const info: LinkedAccountInfo = {
+        const fallbackInfo: LinkedAccountInfo = {
           uid: user.uid,
           email: (user.email || '').toLowerCase(),
           displayName: user.displayName ?? null,
           authMethod: 'google',
         };
-        switchToAccountScope(info);
         if (navigator.onLine) {
           user
             .getIdToken()
             .then((idToken) => establishGoogleSessionCookie(idToken))
-            .catch(() => {});
-          window.setTimeout(() => {
-            void runSyncNow();
-          }, 150);
+            .then((serverUser) => {
+              const resolvedInfo: LinkedAccountInfo = serverUser
+                ? {
+                    uid: serverUser.uid,
+                    email: serverUser.email,
+                    displayName: serverUser.displayName ?? user.displayName ?? null,
+                    authMethod: 'google',
+                  }
+                : fallbackInfo;
+              switchToAccountScope(resolvedInfo);
+              window.setTimeout(() => {
+                void runSyncNow();
+              }, 30);
+            })
+            .catch(() => {
+              switchToAccountScope(fallbackInfo);
+              window.setTimeout(() => {
+                void runSyncNow();
+              }, 40);
+            });
+        } else {
+          switchToAccountScope(fallbackInfo);
         }
       } else {
         setFirebaseUserUid(null);
@@ -883,24 +922,58 @@ export default function App() {
     return () => unsubscribe();
   }, [runSyncNow, switchToAccountScope]);
 
-  // Automatic background upload when internet returns, tab becomes visible, or every 30s
+  // Automatic background upload when internet returns, tab hides/closes, becomes visible, or every 30s
   useEffect(() => {
+    const flushPendingWithKeepalive = () => {
+      const account = linkedAccountRef.current;
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.onLine ||
+        !account ||
+        account.authMethod === 'offline_email'
+      ) {
+        return;
+      }
+      const snapshot = bundleRef.current;
+      const pendingOps = snapshot.syncQueue.filter((item) => item.status !== 'synced');
+      if (pendingOps.length === 0) return;
+      const localTodayKey = formatLocalDateKey(getVirtualToday(snapshot.appState.dayOffset));
+      const payload = JSON.stringify({
+        today: localTodayKey,
+        operations: pendingOps.map((item) => ({
+          opId: item.opId,
+          id: item.id,
+          type: item.type,
+          updatedAt: item.updatedAt,
+          payload: item.payload,
+        })),
+      });
+      flushSyncKeepalive(payload);
+    };
+
     const handleOnlineSync = () => {
       void runSyncNow();
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
+      if (document.visibilityState === 'hidden') {
+        flushPendingWithKeepalive();
+      } else if (document.visibilityState === 'visible' && navigator.onLine) {
         void runSyncNow();
       }
     };
+    const handlePageHide = () => {
+      flushPendingWithKeepalive();
+    };
 
     window.addEventListener('online', handleOnlineSync);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const retryInterval = window.setInterval(() => {
       if (
         navigator.onLine &&
         linkedAccountRef.current &&
+        linkedAccountRef.current.authMethod !== 'offline_email' &&
         bundleRef.current.syncQueue.some((item) => item.status !== 'synced')
       ) {
         void runSyncNow();
@@ -909,6 +982,7 @@ export default function App() {
 
     return () => {
       window.removeEventListener('online', handleOnlineSync);
+      window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.clearInterval(retryInterval);
     };
@@ -919,12 +993,16 @@ export default function App() {
     if (!isOnline || !linkedAccount || !pendingQueueSignature || needsSessionUnlock) {
       return;
     }
+    if (syncInFlightRef.current) {
+      urgentFlushRef.current = true;
+      return;
+    }
     if (autoFlushTimerRef.current) {
       window.clearTimeout(autoFlushTimerRef.current);
     }
     autoFlushTimerRef.current = window.setTimeout(() => {
       void runSyncNow();
-    }, 100);
+    }, 25);
 
     return () => {
       if (autoFlushTimerRef.current) {
@@ -944,11 +1022,11 @@ export default function App() {
       const result = await signInWithGoogle();
       const user = result.user;
       const idToken = await user.getIdToken();
-      await establishGoogleSessionCookie(idToken);
+      const serverUser = await establishGoogleSessionCookie(idToken);
       const info: LinkedAccountInfo = {
-        uid: user.uid,
-        email: (user.email || '').toLowerCase(),
-        displayName: user.displayName ?? null,
+        uid: serverUser?.uid || user.uid,
+        email: serverUser?.email || (user.email || '').toLowerCase(),
+        displayName: serverUser?.displayName ?? user.displayName ?? null,
         authMethod: 'google',
       };
       clearMemorySessionToken();
@@ -957,7 +1035,7 @@ export default function App() {
       showToast(`Linked ${info.email || 'Google account'}`);
       window.setTimeout(() => {
         void runSyncNow();
-      }, 150);
+      }, 30);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Google sign-in was cancelled or unavailable.';
@@ -1058,7 +1136,7 @@ export default function App() {
         showToast(`Synced account linked: ${account.email}`);
         window.setTimeout(() => {
           void runSyncNow();
-        }, 120);
+        }, 30);
         return true;
       } catch {
         const offlineAccount: LinkedAccountInfo = {
@@ -1093,8 +1171,12 @@ export default function App() {
       setSessionExpired(false);
       setFirebaseUserUid(null);
       saveLastLinkedAccount(null);
+      linkedAccountRef.current = null;
+      activeScopeRef.current = 'guest';
+      const guestBundle = loadScopedBundle('guest');
+      bundleRef.current = guestBundle;
       setLinkedAccount(null);
-      setBundle(loadScopedBundle('guest'));
+      setBundle(guestBundle);
       setIsAuthBusy(false);
       showToast('Unlinked — switched to local guest mode');
     }
@@ -1264,9 +1346,9 @@ export default function App() {
 
   const handleToggleReminder = useCallback(
     async (nextEnabled: boolean) => {
-      const nowIso = new Date().toISOString();
+      const nowIso = nextMonotonicIso(bundleRef.current.settingsUpdatedAt);
       if (!nextEnabled) {
-        setBundle((prev) => {
+        commitBundleMutation((prev) => {
           const nextReminder = { ...prev.reminder, enabled: false };
           return {
             ...prev,
@@ -1300,7 +1382,7 @@ export default function App() {
       setNotificationPermission(perm);
 
       if (perm === 'denied') {
-        setBundle((prev) => ({
+        commitBundleMutation((prev) => ({
           ...prev,
           reminder: { ...prev.reminder, enabled: false },
         }));
@@ -1308,7 +1390,7 @@ export default function App() {
         return;
       }
 
-      setBundle((prev) => {
+      commitBundleMutation((prev) => {
         const nextReminder = {
           ...prev.reminder,
           enabled: true,
@@ -1342,40 +1424,43 @@ export default function App() {
           : `Daily reminder time saved (${formatTime12Hour(reminder.time)})`
       );
     },
-    [reminder.time, showToast]
+    [commitBundleMutation, reminder.time, showToast]
   );
 
-  const handleChangeReminderTime = useCallback((nextTime: string) => {
-    if (!/^\d{2}:\d{2}$/.test(nextTime)) return;
-    const nowIso = new Date().toISOString();
-    setBundle((prev) => {
-      const nextReminder = {
-        ...prev.reminder,
-        time: nextTime,
-        lastNotifiedDateKey: null,
-      };
-      return {
-        ...prev,
-        reminder: nextReminder,
-        settingsUpdatedAt: nowIso,
-        syncQueue: enqueueSyncOperation(prev.syncQueue, {
-          id: 'user_meta',
-          type: 'upsert_meta',
-          updatedAt: nowIso,
-          payload: buildMetaSyncPayload({
-            activityLog: prev.appState.activityLog,
-            reminder: nextReminder,
-            xp: prev.xp,
-            streakDays: prev.streakDays,
-            streakBest: prev.streakBest,
-            lastActivityDate: prev.lastActivityDate,
-            achievements: prev.achievements,
-            appPreferences: prev.appPreferences,
+  const handleChangeReminderTime = useCallback(
+    (nextTime: string) => {
+      if (!/^\d{2}:\d{2}$/.test(nextTime)) return;
+      const nowIso = nextMonotonicIso(bundleRef.current.settingsUpdatedAt);
+      commitBundleMutation((prev) => {
+        const nextReminder = {
+          ...prev.reminder,
+          time: nextTime,
+          lastNotifiedDateKey: null,
+        };
+        return {
+          ...prev,
+          reminder: nextReminder,
+          settingsUpdatedAt: nowIso,
+          syncQueue: enqueueSyncOperation(prev.syncQueue, {
+            id: 'user_meta',
+            type: 'upsert_meta',
+            updatedAt: nowIso,
+            payload: buildMetaSyncPayload({
+              activityLog: prev.appState.activityLog,
+              reminder: nextReminder,
+              xp: prev.xp,
+              streakDays: prev.streakDays,
+              streakBest: prev.streakBest,
+              lastActivityDate: prev.lastActivityDate,
+              achievements: prev.achievements,
+              appPreferences: prev.appPreferences,
+            }),
           }),
-        }),
-      };
-    });
-  }, []);
+        };
+      });
+    },
+    [commitBundleMutation]
+  );
 
   const handleTestNotification = useCallback(async () => {
     const dueTopics = sortDueTopics(topics, virtualToday);
@@ -1450,9 +1535,9 @@ export default function App() {
       const now = virtualToday;
       const reviewedAtIso =
         dayOffset === 0 ? new Date().toISOString() : now.toISOString();
-      const syncTimestamp = new Date().toISOString();
-      const todayKey = formatLocalDateKey(now);
       const previousSnapshot = bundleRef.current;
+      const syncTimestamp = nextMonotonicIso(previousSnapshot.settingsUpdatedAt);
+      const todayKey = formatLocalDateKey(now);
       const target = topics.find((t) => t.id === topicId);
       if (!target) return;
 
@@ -1535,7 +1620,7 @@ export default function App() {
 
       setInactivityResetNotice(null);
 
-      setBundle((prev) => {
+      commitBundleMutation((prev) => {
         const prevCovered = Array.isArray(prev.appPreferences?.coveredTopicIds)
           ? (prev.appPreferences.coveredTopicIds as string[])
           : [];
@@ -1638,15 +1723,15 @@ export default function App() {
         previousSnapshot
       );
     },
-    [activityLog, dayOffset, recallSession, showToast, topics, virtualToday]
+    [activityLog, commitBundleMutation, dayOffset, recallSession, showToast, topics, virtualToday]
   );
 
   const handleSaveTopic = useCallback(
     (draft: TopicDraft, existingId?: string) => {
-      const nowIso = new Date().toISOString();
+      const nowIso = nextMonotonicIso(bundleRef.current.settingsUpdatedAt);
       const todayKey = formatLocalDateKey(virtualToday);
       if (existingId) {
-        setBundle((prev) => {
+        commitBundleMutation((prev) => {
           let updatedCard: TopicCard | null = null;
           const nextTopics = prev.appState.topics.map((card) => {
             if (card.id !== existingId) return card;
@@ -1691,7 +1776,7 @@ export default function App() {
           updatedAt: nowIso,
         };
         setInactivityResetNotice(null);
-        setBundle((prev) => {
+        commitBundleMutation((prev) => {
           const prevPrefs = parseAppPreferences(prev.appPreferences, prev.achievements);
           const effectiveResetDays = INACTIVITY_RESET_DAYS + prevPrefs.inactivityBufferDays;
           const streakOutcome = computeNextStreakAfterActivity(
@@ -1755,15 +1840,15 @@ export default function App() {
       }
       setEditorState({ open: false, topic: null });
     },
-    [showToast, virtualToday]
+    [commitBundleMutation, showToast, virtualToday]
   );
 
   const handleDeleteTopic = useCallback(
     (topicId: string) => {
       const target = topics.find((t) => t.id === topicId);
       const snapshot = bundleRef.current;
-      const nowIso = new Date().toISOString();
-      setBundle((prev) => ({
+      const nowIso = nextMonotonicIso(snapshot.settingsUpdatedAt);
+      commitBundleMutation((prev) => ({
         ...prev,
         appState: {
           ...prev.appState,
@@ -1779,13 +1864,13 @@ export default function App() {
         showToast(`Deleted "${target.title}"`, snapshot);
       }
     },
-    [showToast, topics]
+    [commitBundleMutation, showToast, topics]
   );
 
   const handleUndoToast = useCallback(() => {
     if (!toast?.undoSnapshot) return;
     const restored = toast.undoSnapshot;
-    const nowIso = new Date().toISOString();
+    const nowIso = nextMonotonicIso(bundleRef.current.settingsUpdatedAt);
 
     // Enqueue restored topic states & meta so undo syncs cleanly across devices
     let nextQueue = restored.syncQueue;
@@ -1830,13 +1915,13 @@ export default function App() {
       }),
     });
 
-    setBundle({
+    commitBundleMutation(() => ({
       ...restored,
       settingsUpdatedAt: nowIso,
       syncQueue: nextQueue,
-    });
+    }));
     setToast(null);
-  }, [toast]);
+  }, [commitBundleMutation, toast]);
 
   const handleCopyDeepLink = useCallback(
     (topicId: string) => {
@@ -1851,10 +1936,10 @@ export default function App() {
   const handleImportBackup = useCallback(
     (importedTopics: TopicCard[], importedActivityLog?: Record<string, number>) => {
       const snapshot = bundleRef.current;
-      const nowIso = new Date().toISOString();
+      const nowIso = nextMonotonicIso(snapshot.settingsUpdatedAt);
       const stampedTopics = importedTopics.map((t) => ({ ...t, updatedAt: nowIso }));
 
-      setBundle((prev) => {
+      commitBundleMutation((prev) => {
         const nextActivityLog = importedActivityLog ?? prev.appState.activityLog;
         let nextQueue = prev.syncQueue;
         for (const topic of stampedTopics) {
@@ -1893,7 +1978,7 @@ export default function App() {
       });
       showToast(`Imported ${importedTopics.length} topics`, snapshot);
     },
-    [showToast]
+    [commitBundleMutation, showToast]
   );
 
   const handleClearDemoTopics = useCallback(() => {
@@ -1961,6 +2046,7 @@ export default function App() {
       lastActivityDate: realSnapshot.lastActivityDate,
       achievements: achCheck.reconciled,
       appPreferences: nextPrefs,
+      forceReplaceActivityLog: true,
     });
     nextQueue = enqueueSyncOperation(nextQueue, {
       id: 'user_meta',
@@ -2379,43 +2465,46 @@ export default function App() {
     [updateAppPreferences]
   );
 
-  const handleToggleCoveredTopic = useCallback((topicId: string) => {
-    const nowIso = new Date().toISOString();
-    setBundle((prev) => {
-      const current = Array.isArray(prev.appPreferences?.coveredTopicIds)
-        ? (prev.appPreferences.coveredTopicIds as string[])
-        : [];
-      const exists = current.includes(topicId);
-      const nextCovered = exists
-        ? current.filter((id) => id !== topicId)
-        : [...current, topicId];
-      const nextPrefs = {
-        ...prev.appPreferences,
-        coveredTopicIds: nextCovered,
-      };
-      const metaPayload = buildMetaSyncPayload({
-        activityLog: prev.appState.activityLog,
-        reminder: prev.reminder,
-        xp: prev.xp,
-        streakDays: prev.streakDays,
-        streakBest: prev.streakBest,
-        lastActivityDate: prev.lastActivityDate,
-        achievements: prev.achievements,
-        appPreferences: nextPrefs,
+  const handleToggleCoveredTopic = useCallback(
+    (topicId: string) => {
+      const nowIso = nextMonotonicIso(bundleRef.current.settingsUpdatedAt);
+      commitBundleMutation((prev) => {
+        const current = Array.isArray(prev.appPreferences?.coveredTopicIds)
+          ? (prev.appPreferences.coveredTopicIds as string[])
+          : [];
+        const exists = current.includes(topicId);
+        const nextCovered = exists
+          ? current.filter((id) => id !== topicId)
+          : [...current, topicId];
+        const nextPrefs = {
+          ...prev.appPreferences,
+          coveredTopicIds: nextCovered,
+        };
+        const metaPayload = buildMetaSyncPayload({
+          activityLog: prev.appState.activityLog,
+          reminder: prev.reminder,
+          xp: prev.xp,
+          streakDays: prev.streakDays,
+          streakBest: prev.streakBest,
+          lastActivityDate: prev.lastActivityDate,
+          achievements: prev.achievements,
+          appPreferences: nextPrefs,
+        });
+        return {
+          ...prev,
+          appPreferences: metaPayload.appPreferences,
+          settingsUpdatedAt: nowIso,
+          syncQueue: enqueueSyncOperation(prev.syncQueue, {
+            id: 'user_meta',
+            type: 'upsert_meta',
+            updatedAt: nowIso,
+            payload: metaPayload,
+          }),
+        };
       });
-      return {
-        ...prev,
-        appPreferences: metaPayload.appPreferences,
-        settingsUpdatedAt: nowIso,
-        syncQueue: enqueueSyncOperation(prev.syncQueue, {
-          id: 'user_meta',
-          type: 'upsert_meta',
-          updatedAt: nowIso,
-          payload: metaPayload,
-        }),
-      };
-    });
-  }, []);
+    },
+    [commitBundleMutation]
+  );
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'home', label: 'Home', icon: <Home className="w-5 h-5" /> },

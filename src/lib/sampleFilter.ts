@@ -247,3 +247,32 @@ export function hasPhantomActivity(params: {
 
   return false;
 }
+
+/**
+ * Guarantees every real review date present in non-sample topic histories is reflected in activityLog.
+ * Restores any missing 90-day heatmap tiles caused by an interrupted sync or cross-device overwrite.
+ */
+export function mergeRealActivityIntoLog(
+  storedActivityLog: Record<string, number>,
+  realSnapshot: RealActivitySnapshot
+): { activityLog: Record<string, number>; changed: boolean } {
+  const merged: Record<string, number> = {};
+  for (const [dateKey, rawCount] of Object.entries(storedActivityLog || {})) {
+    const count = Math.max(0, Math.floor(Number(rawCount) || 0));
+    if (count > 0 && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      merged[dateKey] = count;
+    }
+  }
+
+  let changed = false;
+  for (const [dateKey, realCount] of Object.entries(realSnapshot.activityLog)) {
+    const prev = merged[dateKey] || 0;
+    if (realCount > prev) {
+      merged[dateKey] = realCount;
+      changed = true;
+    }
+  }
+
+  return { activityLog: merged, changed };
+}
+

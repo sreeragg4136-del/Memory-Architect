@@ -55,6 +55,8 @@ export const auth = authInstance;
 
 // In-memory Bearer token for Email + Sync Passphrase sessions (never written to localStorage)
 let memoryEmailToken: string | null = null;
+// Cached Firebase Google ID token for synchronous keepalive flushes on tab close/background
+let cachedGoogleIdToken: string | null = null;
 
 export function setMemorySessionToken(token: string | null): void {
   memoryEmailToken = token;
@@ -79,6 +81,7 @@ export async function signInWithGoogle() {
 
 export async function logOut(): Promise<void> {
   clearMemorySessionToken();
+  cachedGoogleIdToken = null;
   if (authInstance) {
     await signOut(authInstance);
   }
@@ -89,7 +92,12 @@ export function subscribeAuthState(callback: (user: User | null) => void): Unsub
     callback(null);
     return () => {};
   }
-  return onAuthStateChanged(authInstance, callback);
+  return onAuthStateChanged(authInstance, (user) => {
+    if (!user) {
+      cachedGoogleIdToken = null;
+    }
+    callback(user);
+  });
 }
 
 export async function hasActiveAuthCredentials(): Promise<boolean> {
@@ -99,14 +107,16 @@ export async function hasActiveAuthCredentials(): Promise<boolean> {
   return Boolean(authInstance.currentUser);
 }
 
+export interface ServerSessionUser {
+  uid: string;
+  email: string;
+  displayName: string | null;
+  authMethod: 'email' | 'google';
+}
+
 export async function checkServerSession(): Promise<{
   authenticated: boolean;
-  user: {
-    uid: string;
-    email: string;
-    displayName: string | null;
-    authMethod: 'email' | 'google';
-  } | null;
+  user: ServerSessionUser | null;
 } | null> {
   try {
     const res = await fetch('/api/auth/session', {
@@ -117,21 +127,19 @@ export async function checkServerSession(): Promise<{
     if (!res.ok) return null;
     return (await res.json()) as {
       authenticated: boolean;
-      user: {
-        uid: string;
-        email: string;
-        displayName: string | null;
-        authMethod: 'email' | 'google';
-      } | null;
+      user: ServerSessionUser | null;
     };
   } catch {
     return null;
   }
 }
 
-export async function establishGoogleSessionCookie(idToken: string): Promise<void> {
+export async function establishGoogleSessionCookie(
+  idToken: string
+): Promise<ServerSessionUser | null> {
+  cachedGoogleIdToken = idToken;
   try {
-    await fetch('/api/auth/google-session', {
+    const res = await fetch('/api/auth/google-session', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -139,12 +147,19 @@ export async function establishGoogleSessionCookie(idToken: string): Promise<voi
         'X-Requested-With': 'RecallForge',
       },
     });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as {
+      user?: ServerSessionUser;
+    } | null;
+    return data?.user ?? null;
   } catch {
     // Non-fatal: Firebase ID token still authenticates Bearer calls
+    return null;
   }
 }
 
 export async function logoutServerSession(): Promise<void> {
+  cachedGoogleIdToken = null;
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -158,6 +173,30 @@ export async function logoutServerSession(): Promise<void> {
   }
 }
 
+export function flushSyncKeepalive(body: string): boolean {
+  if (typeof fetch === 'undefined' || body.length >= 58000) return false;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'RecallForge',
+  };
+  const token = cachedGoogleIdToken || memoryEmailToken;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  try {
+    void fetch('/api/sync', {
+      method: 'POST',
+      credentials: 'include',
+      keepalive: true,
+      headers,
+      body,
+    }).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   let token: string | null = null;
 
@@ -165,6 +204,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     await authInstance.authStateReady();
     if (authInstance.currentUser) {
       token = await authInstance.currentUser.getIdToken();
+      cachedGoogleIdToken = token;
     }
   }
 

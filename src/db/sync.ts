@@ -3,8 +3,10 @@ import { getDb } from './index.ts';
 import { ensureDatabaseSchema } from './init.ts';
 import { topics, users } from './schema.ts';
 import {
+  calculateGradeXp,
   DEFAULT_PRIMARY_COLOR,
   DEFAULT_SECONDARY_COLOR,
+  evaluateAchievements,
   evaluateInactivityReset,
   hasAchievementGapOrInvalidIds,
   isValidColorValue,
@@ -21,6 +23,7 @@ import {
   deriveRealActivitySnapshot,
   hasPhantomActivity,
   isBuiltInSampleTopic,
+  mergeRealActivityIntoLog,
   type ActivitySourceTopic,
 } from '../lib/sampleFilter.ts';
 import type { GradeRating, ReviewHistoryEntry, TopicCard } from '../types/topic.ts';
@@ -79,6 +82,8 @@ export interface UpsertMetaOperation {
     unlockedMilestones?: string[];
     achievements?: Record<string, string>;
     appPreferences?: Record<string, unknown>;
+    forceReplaceActivityLog?: boolean;
+    isExplicitReset?: boolean;
   };
 }
 
@@ -207,6 +212,40 @@ export async function getOrCreateUser(uid: string, email: string, displayName?: 
   const normalizedEmail = email.trim().toLowerCase();
   const nowIso = new Date().toISOString();
   try {
+    // 1. Check exact UID first
+    const byUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+    if (byUid[0]) {
+      const existing = byUid[0];
+      if (
+        (normalizedEmail && existing.email !== normalizedEmail) ||
+        (displayName !== undefined && displayName !== null && existing.displayName !== displayName)
+      ) {
+        const updated = await db
+          .update(users)
+          .set({
+            ...(normalizedEmail ? { email: normalizedEmail } : {}),
+            ...(displayName !== undefined && displayName !== null ? { displayName } : {}),
+            updatedAt: new Date(nowIso),
+          })
+          .where(eq(users.uid, existing.uid))
+          .returning();
+        return updated[0] ?? existing;
+      }
+      return existing;
+    }
+
+    // 2. Fall back to matching verified email so Google Sign-In and Email Link share the same cloud account
+    if (normalizedEmail) {
+      const byEmail = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, normalizedEmail))
+        .limit(1);
+      if (byEmail[0]) {
+        return byEmail[0];
+      }
+    }
+
     const result = await db
       .insert(users)
       .values({
@@ -262,7 +301,8 @@ export async function getUserSyncState(
   const db = await requireReadyDb();
   try {
     const userRow = await getOrCreateUser(uid, email, displayName);
-    const topicRows = await db.select().from(topics).where(eq(topics.userUid, uid));
+    const canonicalUid = userRow.uid;
+    const topicRows = await db.select().from(topics).where(eq(topics.userUid, canonicalUid));
 
     const activeTopics: TopicCard[] = [];
     const allRealTopicsForHistory: ActivitySourceTopic[] = [];
@@ -316,7 +356,7 @@ export async function getUserSyncState(
       await db
         .update(topics)
         .set({ isDeleted: true, isSample: true, updatedAt: purgeNowIso })
-        .where(and(eq(topics.userUid, uid), inArray(topics.id, sampleIdsToPurge)));
+        .where(and(eq(topics.userUid, canonicalUid), inArray(topics.id, sampleIdsToPurge)));
     }
 
     const effectiveToday =
@@ -326,14 +366,14 @@ export async function getUserSyncState(
 
     const hadInvalidAchievementGap = hasAchievementGapOrInvalidIds(userRow.achievements);
     let cleanAchievements = sanitizeAchievements(userRow.achievements);
-    const currentXp = Math.max(0, Math.floor(Number(userRow.xp) || 0));
+    let currentXp = Math.max(0, Math.floor(Number(userRow.xp) || 0));
     let currentActivityLog = sanitizeActivityLog(userRow.activityLog);
     let currentStreakDays = Math.max(0, Math.floor(Number(userRow.streakDays) || 0));
     let currentStreakBest = Math.max(0, Math.floor(Number(userRow.streakBest) || 0));
     let currentLastActivityDate = sanitizeDateKey(userRow.lastActivityDate);
     const rawPrefs = sanitizeAppPreferences(userRow.appPreferences);
 
-    // Scrub leftover phantom demo activityLog / streaks / milestone locks from before sample removal
+    // Derive exact real activity from all non-sample topic review histories
     const realSnapshot = deriveRealActivitySnapshot(
       allRealTopicsForHistory,
       effectiveToday,
@@ -349,11 +389,49 @@ export async function getUserSyncState(
         realSnapshot,
       });
 
+    let healedMissingRealProgress = false;
+
     if (needsDemoActivityScrub) {
       currentActivityLog = realSnapshot.activityLog;
       currentStreakDays = realSnapshot.streakDays;
       currentStreakBest = realSnapshot.streakBest;
       currentLastActivityDate = realSnapshot.lastActivityDate;
+    } else {
+      // Self-heal any missing 90-day heatmap tiles, streak, or XP backed by real topic review history
+      const mergedReal = mergeRealActivityIntoLog(currentActivityLog, realSnapshot);
+      if (mergedReal.changed) {
+        currentActivityLog = mergedReal.activityLog;
+        healedMissingRealProgress = true;
+      }
+      if (realSnapshot.streakDays > currentStreakDays) {
+        currentStreakDays = realSnapshot.streakDays;
+        healedMissingRealProgress = true;
+      }
+      if (realSnapshot.streakBest > currentStreakBest) {
+        currentStreakBest = realSnapshot.streakBest;
+        healedMissingRealProgress = true;
+      }
+      if (
+        realSnapshot.lastActivityDate &&
+        (!currentLastActivityDate || realSnapshot.lastActivityDate > currentLastActivityDate)
+      ) {
+        currentLastActivityDate = realSnapshot.lastActivityDate;
+        healedMissingRealProgress = true;
+      }
+    }
+
+    // Recover baseline earned XP if XP was accidentally zeroed while real review history exists
+    if (currentXp === 0 && realSnapshot.totalReviews > 0) {
+      let recoveredXp = 0;
+      for (const t of allRealTopicsForHistory) {
+        for (const h of t.history || []) {
+          recoveredXp += calculateGradeXp(h.rating, h.matchPercent);
+        }
+      }
+      if (recoveredXp > 0) {
+        currentXp = recoveredXp;
+        healedMissingRealProgress = true;
+      }
     }
 
     const mergedPrefsInput: Record<string, unknown> = {
@@ -384,13 +462,15 @@ export async function getUserSyncState(
       soundEnabled: typeof userRow.soundEnabled === 'boolean' ? userRow.soundEnabled : true,
     };
 
+    const virtualTodayDate = new Date(`${effectiveToday}T12:00:00Z`);
+
     // Reconcile unlocked milestones against real topics + real streak (strict 1 -> 6)
     const { reconciled: reconciledAch, changed: hadUnmetMilestones } =
       reconcileAchievementsWithProgress({
         achievements: cleanAchievements,
         topics: activeTopics,
         activityLog: currentActivityLog,
-        virtualToday: new Date(`${effectiveToday}T12:00:00Z`),
+        virtualToday: virtualTodayDate,
         activeStreakDays: currentStreakDays,
         bestStreakDays: currentStreakBest,
       });
@@ -413,6 +493,23 @@ export async function getUserSyncState(
       cleanAchievements = serverReset.nextAchievements;
       currentStreakDays = serverReset.nextStreakDays;
       prefsForParsing = serverReset.nextAppPreferences;
+    } else if (realSnapshot.totalReviews > 0) {
+      // Restore any sequential milestones legitimately earned by real review history & active streak
+      const evaluated = evaluateAchievements(
+        activeTopics,
+        currentActivityLog,
+        virtualTodayDate,
+        cleanAchievements,
+        undefined,
+        currentStreakDays
+      );
+      if (evaluated.newlyUnlocked.length > 0) {
+        cleanAchievements = evaluated.unlockedMap;
+        if (healedMissingRealProgress && evaluated.bonusXp > 0) {
+          currentXp += evaluated.bonusXp;
+        }
+        healedMissingRealProgress = true;
+      }
     }
 
     const validatedEquipped = parseAppPreferences(prefsForParsing, cleanAchievements);
@@ -444,6 +541,7 @@ export async function getUserSyncState(
 
     const needsDbHeal =
       needsDemoActivityScrub ||
+      healedMissingRealProgress ||
       hadUnmetMilestones ||
       serverReset.didReset ||
       hadInvalidAchievementGap ||
@@ -457,6 +555,7 @@ export async function getUserSyncState(
         .update(users)
         .set({
           activityLog: currentActivityLog,
+          xp: currentXp,
           streakDays: currentStreakDays,
           streakBest: currentStreakBest,
           lastActivityDate: currentLastActivityDate,
@@ -475,7 +574,7 @@ export async function getUserSyncState(
           settingsUpdatedAt: effectiveSettingsUpdatedAt,
           updatedAt: new Date(),
         })
-        .where(eq(users.uid, uid));
+        .where(eq(users.uid, canonicalUid));
     }
 
     return {
@@ -535,6 +634,7 @@ export async function applySyncOperations(
 
   try {
     const userRow = await getOrCreateUser(uid, normalizedEmail, displayName);
+    const canonicalUid = userRow.uid;
     let currentActivityLog = sanitizeActivityLog(userRow.activityLog);
     let currentSettingsUpdatedAt = userRow.settingsUpdatedAt;
     let currentReminder: ReminderPayload = {
@@ -596,7 +696,7 @@ export async function applySyncOperations(
         const existingRows = await db
           .select({ updatedAt: topics.updatedAt })
           .from(topics)
-          .where(and(eq(topics.userUid, uid), eq(topics.id, topicId)))
+          .where(and(eq(topics.userUid, canonicalUid), eq(topics.id, topicId)))
           .limit(1);
 
         const existing = existingRows[0];
@@ -631,14 +731,14 @@ export async function applySyncOperations(
           await db
             .update(topics)
             .set({ isDeleted: true, isSample: true, updatedAt: incomingUpdatedAt })
-            .where(and(eq(topics.userUid, uid), eq(topics.id, topicId)));
+            .where(and(eq(topics.userUid, canonicalUid), eq(topics.id, topicId)));
           results.push({ opId, status: 'synced' });
           continue;
         }
 
         const values = {
           id: topicId,
-          userUid: uid,
+          userUid: canonicalUid,
           userEmail: normalizedEmail,
           title: cleanTitle,
           category: cleanCategory,
@@ -685,7 +785,7 @@ export async function applySyncOperations(
         const existingRows = await db
           .select({ updatedAt: topics.updatedAt })
           .from(topics)
-          .where(and(eq(topics.userUid, uid), eq(topics.id, topicId)))
+          .where(and(eq(topics.userUid, canonicalUid), eq(topics.id, topicId)))
           .limit(1);
 
         const existing = existingRows[0];
@@ -698,13 +798,13 @@ export async function applySyncOperations(
           await db
             .update(topics)
             .set({ isDeleted: true, updatedAt: incomingUpdatedAt })
-            .where(and(eq(topics.userUid, uid), eq(topics.id, topicId)));
+            .where(and(eq(topics.userUid, canonicalUid), eq(topics.id, topicId)));
         } else {
           await db
             .insert(topics)
             .values({
               id: topicId,
-              userUid: uid,
+              userUid: canonicalUid,
               userEmail: normalizedEmail,
               title: 'Deleted',
               category: 'Deleted',
@@ -730,29 +830,95 @@ export async function applySyncOperations(
       } else if (op.type === 'upsert_meta' && op.payload) {
         const incomingLog = sanitizeActivityLog(op.payload.activityLog);
         const existingSettingsMs = parseTimestampMs(currentSettingsUpdatedAt);
+        const forceReplaceLog = Boolean(op.payload.forceReplaceActivityLog);
+        const isExplicitReset = Boolean(op.payload.isExplicitReset);
+        const incomingXpVal =
+          typeof op.payload.xp === 'number' && Number.isFinite(op.payload.xp)
+            ? Math.max(0, Math.min(10000000, Math.floor(op.payload.xp)))
+            : null;
+        const incomingStreakVal =
+          typeof op.payload.streakDays === 'number' && Number.isFinite(op.payload.streakDays)
+            ? Math.max(0, Math.min(36500, Math.floor(op.payload.streakDays)))
+            : null;
+        const incomingAchCount =
+          op.payload.achievements && typeof op.payload.achievements === 'object'
+            ? Object.keys(op.payload.achievements).length
+            : Array.isArray(op.payload.unlockedMilestones)
+              ? op.payload.unlockedMilestones.length
+              : 0;
+
+        // Guard: Never allow a fresh/empty second browser login to wipe existing cloud progress
+        const incomingIsEmptyWipe =
+          !forceReplaceLog &&
+          !isExplicitReset &&
+          Object.keys(incomingLog).length === 0 &&
+          (incomingXpVal === null || incomingXpVal === 0) &&
+          (incomingStreakVal === null || incomingStreakVal === 0) &&
+          incomingAchCount === 0;
+        const serverHasRealProgress =
+          Object.keys(currentActivityLog).length > 0 ||
+          currentXp > 0 ||
+          currentStreakDays > 0 ||
+          Object.keys(currentAchievements).length > 0;
+
+        if (incomingIsEmptyWipe && serverHasRealProgress) {
+          results.push({ opId, status: 'ignored_stale' });
+          continue;
+        }
+
         let settingsChanged = false;
 
         if (incomingMs >= existingSettingsMs) {
-          currentActivityLog = incomingLog;
+          if (forceReplaceLog) {
+            currentActivityLog = incomingLog;
+          } else if (currentAppPreferences.demoActivityScrubbedV1 === true) {
+            // Merge 90-day activity counts additively per day so multi-device recalls never erase each other
+            const mergedLog: Record<string, number> = { ...currentActivityLog };
+            for (const [dateKey, count] of Object.entries(incomingLog)) {
+              mergedLog[dateKey] = Math.max(mergedLog[dateKey] || 0, count);
+            }
+            currentActivityLog = mergedLog;
+          } else {
+            currentActivityLog = incomingLog;
+          }
+
           // Authoritative LWW update for achievements, streak, inactivity date, XP & equipped gifts
-          if (typeof op.payload.xp === 'number' && Number.isFinite(op.payload.xp)) {
-            currentXp = Math.max(0, Math.min(10000000, Math.floor(op.payload.xp)));
+          if (incomingXpVal !== null) {
+            currentXp =
+              forceReplaceLog || isExplicitReset
+                ? incomingXpVal
+                : Math.max(currentXp, incomingXpVal);
             settingsChanged = true;
           }
-          if (typeof op.payload.streakDays === 'number' && Number.isFinite(op.payload.streakDays)) {
-            currentStreakDays = Math.max(0, Math.min(36500, Math.floor(op.payload.streakDays)));
+          if (incomingStreakVal !== null) {
+            currentStreakDays = incomingStreakVal;
             settingsChanged = true;
           }
           if (typeof op.payload.streakBest === 'number' && Number.isFinite(op.payload.streakBest)) {
-            currentStreakBest = Math.max(0, Math.min(36500, Math.floor(op.payload.streakBest)));
+            const incomingBest = Math.max(0, Math.min(36500, Math.floor(op.payload.streakBest)));
+            currentStreakBest = forceReplaceLog
+              ? incomingBest
+              : Math.max(currentStreakBest, incomingBest, currentStreakDays);
             settingsChanged = true;
           }
           if ('lastActivityDate' in op.payload) {
-            currentLastActivityDate = sanitizeDateKey(op.payload.lastActivityDate);
+            const incomingLastDate = sanitizeDateKey(op.payload.lastActivityDate);
+            if (forceReplaceLog || isExplicitReset) {
+              currentLastActivityDate = incomingLastDate;
+            } else if (
+              incomingLastDate &&
+              (!currentLastActivityDate || incomingLastDate >= currentLastActivityDate)
+            ) {
+              currentLastActivityDate = incomingLastDate;
+            }
             settingsChanged = true;
           }
           if ('achievements' in op.payload && op.payload.achievements && typeof op.payload.achievements === 'object') {
-            currentAchievements = sanitizeAchievements(op.payload.achievements);
+            const incomingSanitized = sanitizeAchievements(op.payload.achievements);
+            currentAchievements =
+              forceReplaceLog || isExplicitReset
+                ? incomingSanitized
+                : sanitizeAchievements({ ...currentAchievements, ...incomingSanitized });
             settingsChanged = true;
           } else if (Array.isArray(op.payload.unlockedMilestones)) {
             const rawFromArray: Record<string, string> = {};
@@ -761,7 +927,11 @@ export async function applySyncOperations(
                 rawFromArray[id] = currentAchievements[id] || incomingUpdatedAt;
               }
             }
-            currentAchievements = sanitizeAchievements(rawFromArray);
+            const incomingSanitized = sanitizeAchievements(rawFromArray);
+            currentAchievements =
+              forceReplaceLog || isExplicitReset
+                ? incomingSanitized
+                : sanitizeAchievements({ ...currentAchievements, ...incomingSanitized });
             settingsChanged = true;
           }
           if (op.payload.reminder) {
@@ -908,13 +1078,13 @@ export async function applySyncOperations(
               : {}),
             updatedAt: new Date(),
           })
-          .where(eq(users.uid, uid));
+          .where(eq(users.uid, canonicalUid));
 
         results.push({ opId, status: 'synced' });
       }
     }
 
-    const state = await getUserSyncState(uid, normalizedEmail, displayName, todayDateKey);
+    const state = await getUserSyncState(canonicalUid, normalizedEmail, displayName, todayDateKey);
     return { results, state };
   } catch (error) {
     if (error instanceof DatabaseUnavailableError) throw error;

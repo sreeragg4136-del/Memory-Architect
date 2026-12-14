@@ -1,5 +1,6 @@
 import {
   deriveLatestActivityDate,
+  evaluateAchievements,
   hasAchievementGapOrInvalidIds,
   parseAppPreferences,
   reconcileAchievementsWithProgress,
@@ -10,6 +11,7 @@ import {
   deriveRealActivitySnapshot,
   hasPhantomActivity,
   isBuiltInSampleTopic,
+  mergeRealActivityIntoLog,
 } from './sampleFilter';
 import { formatLocalDateKey } from './srs';
 import type { AppStorageState, TopicCard } from '../types/topic';
@@ -592,7 +594,14 @@ export function mergeRemoteIntoLocalBundle(
   // Reconcile progress, milestones, streak, lastActivityDate, reminder & equipped gifts via LWW
   const localSettingsMs = toMs(local.settingsUpdatedAt);
   const remoteSettingsMs = toMs(remote.settingsUpdatedAt);
-  const useLocalSettings = hasPendingMeta || localSettingsMs > remoteSettingsMs;
+  const localIsPristineEmpty =
+    !hasPendingMeta &&
+    local.appState.topics.length === 0 &&
+    Object.keys(local.appState.activityLog || {}).length === 0 &&
+    (local.xp || 0) === 0 &&
+    (local.streakDays || 0) === 0 &&
+    Object.keys(local.achievements || {}).length === 0;
+  const useLocalSettings = !localIsPristineEmpty && (hasPendingMeta || localSettingsMs > remoteSettingsMs);
 
   const remoteXp = Math.max(0, Math.floor(Number(remote.xp) || 0));
   const remoteStreakDays = Math.max(0, Math.floor(Number(remote.streakDays) || 0));
@@ -623,16 +632,35 @@ export function mergeRemoteIntoLocalBundle(
     ...(typeof remote.soundEnabled === 'boolean' ? { soundEnabled: remote.soundEnabled } : {}),
   };
 
-  let mergedActivityLog: Record<string, number> = useLocalSettings
-    ? { ...local.appState.activityLog }
-    : { ...(remote.activityLog || {}) };
-  const mergedXp = useLocalSettings ? Math.max(0, local.xp || 0) : remoteXp;
+  // Combine real per-day activity across remote and local when both sides are post-scrub
+  const baseActivityLog: Record<string, number> = { ...(remote.activityLog || {}) };
+  if (!localIsPristineEmpty && local.appPreferences?.demoActivityScrubbedV1 === true) {
+    for (const [dateKey, count] of Object.entries(local.appState.activityLog || {})) {
+      if (count > (baseActivityLog[dateKey] || 0)) {
+        baseActivityLog[dateKey] = count;
+      }
+    }
+  }
+  let mergedActivityLog: Record<string, number> =
+    hasPendingMeta && local.appPreferences?.demoActivityScrubbedV1 === true
+      ? { ...baseActivityLog, ...local.appState.activityLog }
+      : baseActivityLog;
+
+  const mergedXp = useLocalSettings
+    ? Math.max(remoteXp, local.xp || 0)
+    : Math.max(remoteXp, localIsPristineEmpty ? 0 : local.xp || 0);
   let mergedStreakDays = useLocalSettings ? Math.max(0, local.streakDays || 0) : remoteStreakDays;
-  let mergedStreakBest = useLocalSettings ? Math.max(0, local.streakBest || 0) : remoteStreakBest;
+  let mergedStreakBest = Math.max(
+    remoteStreakBest,
+    localIsPristineEmpty ? 0 : Math.max(0, local.streakBest || 0),
+    mergedStreakDays
+  );
   let mergedLastActivityDate = useLocalSettings
-    ? local.lastActivityDate
-    : remoteLastActivityDate;
-  const rawMergedAchievements = useLocalSettings ? local.achievements || {} : remoteAchievements;
+    ? local.lastActivityDate || remoteLastActivityDate
+    : remoteLastActivityDate || (localIsPristineEmpty ? null : local.lastActivityDate);
+  const rawMergedAchievements = useLocalSettings
+    ? local.achievements || {}
+    : remoteAchievements;
   const rawMergedPrefs = useLocalSettings ? local.appPreferences || {} : remotePrefsHydrated;
 
   const now = new Date();
@@ -648,15 +676,38 @@ export function mergeRemoteIntoLocalBundle(
       realSnapshot,
     });
 
+  let healedMissingOnMerge = false;
   if (needsMergeScrub) {
     mergedActivityLog = realSnapshot.activityLog;
     mergedStreakDays = realSnapshot.streakDays;
     mergedStreakBest = realSnapshot.streakBest;
     mergedLastActivityDate = realSnapshot.lastActivityDate;
+  } else {
+    // Always guarantee every real topic review date is represented on the 90-day heatmap
+    const realCovered = mergeRealActivityIntoLog(mergedActivityLog, realSnapshot);
+    if (realCovered.changed) {
+      mergedActivityLog = realCovered.activityLog;
+      healedMissingOnMerge = true;
+    }
+    if (realSnapshot.streakDays > mergedStreakDays) {
+      mergedStreakDays = realSnapshot.streakDays;
+      healedMissingOnMerge = true;
+    }
+    if (realSnapshot.streakBest > mergedStreakBest) {
+      mergedStreakBest = realSnapshot.streakBest;
+      healedMissingOnMerge = true;
+    }
+    if (
+      realSnapshot.lastActivityDate &&
+      (!mergedLastActivityDate || realSnapshot.lastActivityDate > mergedLastActivityDate)
+    ) {
+      mergedLastActivityDate = realSnapshot.lastActivityDate;
+      healedMissingOnMerge = true;
+    }
   }
 
   const seqAchievements = sanitizeSequentialAchievements(rawMergedAchievements);
-  const { reconciled: mergedAchievements, changed: achChangedOnMerge } =
+  const { reconciled: reconciledMergedAch, changed: achChangedOnMerge } =
     reconcileAchievementsWithProgress({
       achievements: seqAchievements,
       topics: mergedTopics,
@@ -665,6 +716,21 @@ export function mergeRemoteIntoLocalBundle(
       activeStreakDays: mergedStreakDays,
       bestStreakDays: mergedStreakBest,
     });
+  let mergedAchievements = reconciledMergedAch;
+  if (realSnapshot.totalReviews > 0) {
+    const evalRes = evaluateAchievements(
+      mergedTopics,
+      mergedActivityLog,
+      now,
+      mergedAchievements,
+      undefined,
+      mergedStreakDays
+    );
+    if (evalRes.newlyUnlocked.length > 0) {
+      mergedAchievements = evalRes.unlockedMap;
+      healedMissingOnMerge = true;
+    }
+  }
 
   const mergedReminder = useLocalSettings ? local.reminder : remote.reminder;
   const validatedMergedPrefs = parseAppPreferences(rawMergedPrefs, mergedAchievements);
@@ -684,7 +750,7 @@ export function mergeRemoteIntoLocalBundle(
     soundEnabled: validatedMergedPrefs.soundEnabled,
   };
   const mergedSettingsUpdatedAt =
-    needsMergeScrub || achChangedOnMerge
+    needsMergeScrub || achChangedOnMerge || healedMissingOnMerge
       ? new Date(
           Math.max(Date.now(), Math.max(localSettingsMs, remoteSettingsMs) + 1)
         ).toISOString()
@@ -692,7 +758,11 @@ export function mergeRemoteIntoLocalBundle(
         ? local.settingsUpdatedAt
         : remote.settingsUpdatedAt;
 
-  if (!hasPendingMeta && (localSettingsMs > remoteSettingsMs || needsMergeScrub || achChangedOnMerge)) {
+  if (
+    !hasPendingMeta &&
+    !localIsPristineEmpty &&
+    (localSettingsMs > remoteSettingsMs || needsMergeScrub || achChangedOnMerge || healedMissingOnMerge)
+  ) {
     bootstrapOps.push({
       opId: createSyncOpId('upsert_meta'),
       id: 'user_meta',
